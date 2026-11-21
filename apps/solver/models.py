@@ -17,6 +17,7 @@ from datetime import date, datetime, time
 from typing import Optional
 
 from sqlalchemy import (
+    Boolean,
     CheckConstraint,
     Date,
     DateTime,
@@ -337,6 +338,10 @@ class Division(TimestampMixin, Base):
     __table_args__ = (
         CheckConstraint("games_per_team > 0", name="divisions_games_per_team_check"),
         CheckConstraint("max_games_per_week > 0", name="divisions_max_games_per_week_check"),
+        CheckConstraint("meetings_per_opponent > 0", name="divisions_meetings_per_opponent_check"),
+        CheckConstraint(
+            "games_per_team IS NULL OR meetings_per_opponent IS NULL", name="divisions_one_game_count_check"
+        ),
     )
 
     id: Mapped[uuid.UUID] = mapped_column(
@@ -355,8 +360,11 @@ class Division(TimestampMixin, Base):
         nullable=False,
     )
     name: Mapped[str] = mapped_column(String(150), nullable=False)
+    # How often teams meet: set one of these two, never both.
     games_per_team: Mapped[Optional[int]] = mapped_column(Integer, nullable=True)
+    meetings_per_opponent: Mapped[Optional[int]] = mapped_column(Integer, nullable=True)
     max_games_per_week: Mapped[Optional[int]] = mapped_column(Integer, nullable=True)
+    allow_back_to_back_days: Mapped[bool] = mapped_column(Boolean, nullable=False, server_default=text("false"))
 
     organization: Mapped["Organization"] = relationship(back_populates="divisions")
     season: Mapped["Season"] = relationship(back_populates="divisions")
@@ -572,6 +580,8 @@ class SlotRule(TimestampMixin, Base):
     start_time: Mapped[time] = mapped_column(Time(timezone=False), nullable=False)
     end_time: Mapped[time] = mapped_column(Time(timezone=False), nullable=False)
     slot_duration_mins: Mapped[int] = mapped_column(Integer, nullable=False)
+    # Fallback windows (e.g. weeknights) are used only when preferred ones run out.
+    is_fallback: Mapped[bool] = mapped_column(Boolean, nullable=False, server_default=text("false"))
 
     organization: Mapped["Organization"] = relationship(back_populates="slot_rules")
     season: Mapped["Season"] = relationship(back_populates="slot_rules")
@@ -634,6 +644,12 @@ class TimeSlot(TimestampMixin, Base):
     event_id: Mapped[Optional[uuid.UUID]] = mapped_column(
         UUID(as_uuid=True),
         ForeignKey("events.id", ondelete="SET NULL"),
+        nullable=True,
+    )
+    # The rule that produced this slot (same season; composite FK, database-only).
+    slot_rule_id: Mapped[Optional[uuid.UUID]] = mapped_column(
+        UUID(as_uuid=True),
+        ForeignKey("slot_rules.id", ondelete="SET NULL"),
         nullable=True,
     )
     start_time: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)

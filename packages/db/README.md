@@ -84,19 +84,36 @@ VALUES ('<organization id>', 'organization', '2027-05-31', 'Memorial Day');
   Then set `DATABASE_URL` to use `skeddie_api`. In local development the API can connect as `postgres`, because it switches to `skeddie_app` for every request anyway.
 - **New tables.** Every new table needs row security and a policy, unless it holds shared reference data like `sports`. A test fails if one is missing.
 
+## League structure (005_league_structure)
+
+- **How often teams meet.** A division sets **one** of these; the database refuses both at once:
+  - `meetings_per_opponent`: every pair meets N times. 2 means a double round robin.
+  - `games_per_team`: each team plays G games, a partial round robin.
+
+  Whenever two teams meet more than once, each hosts its share; in a double round robin, each hosts exactly once.
+- **Rest.** `divisions.allow_back_to_back_days` is false by default, which means games on consecutive days are avoided where possible. Set it to true for weekend leagues that play Saturday and Sunday.
+- **Fallback game times.** `slot_rules.is_fallback` marks a window, such as weeknights, that is used only when the preferred windows run out. Fallback games are spread fairly across teams.
+- **Slots know their rule.**
+  - `time_slots.slot_rule_id` records the rule that produced each slot, and a slot can only point at a rule from its own season.
+  - Slots created before 005 are linked the next time slots are generated.
+
 ## Scheduler settings
 
 Settings stored as database rows are re-read at the start of every run. Change the row, then start a new run; editing a row never reschedules on its own. A new run replaces the Draft games and keeps the Published ones.
 
 | What | Where |
 | --- | --- |
-| Games each team plays | `divisions.games_per_team` |
+| How often teams meet | `divisions.meetings_per_opponent` or `divisions.games_per_team` (one, not both) |
 | Most games per team in one Monday–Sunday week | `divisions.max_games_per_week` (NULL = no cap) |
+| Whether games on consecutive days are fine | `divisions.allow_back_to_back_days` |
 | Season dates and makeup window | `seasons.start_date`, `seasons.end_date`, `seasons.makeup_weeks` |
 | Who or what is unavailable, and blackouts | `unavailabilities` |
 | Local timezone for every time above | `organizations.timezone` |
-| When fields are open | `slot_rules`; regenerate slots after changing them (see below) |
-| How long one run may take | `time_limit_seconds` when starting a run (1–900, default 120) |
+| When fields are open, and which windows are fallback | `slot_rules` (`is_fallback`); regenerate slots after changing them |
+| How long one run may take | `time_limit_seconds` when starting a run (1–900). If omitted: 120 s for leagues under 200 games, 360 s from 200 games. A run stops early once its schedule is proven best. |
 | Soft-goal weights, round-window slack, solver tuning | Constants at the top of `apps/solver/services/scheduler.py`; a code change |
 
-Slot generation only adds slots; it never removes or edits existing ones. After shortening a slot rule's hours or removing a rule, the old open slots stay, and the solver can still use them. Delete them by hand for now.
+**Generating slots keeps them in sync with the rules.** Each run:
+- creates the slots the rules call for;
+- deletes free slots that no rule produces anymore (because a rule was removed or shortened, or a blackout was added);
+- reports slots that no rule produces but that still hold a game. Move or cancel those games, then generate again.
