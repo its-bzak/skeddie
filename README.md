@@ -28,7 +28,7 @@ skeddie/
 │       ├── auth.py              # Sign-in: token verification and the organization-admin gate
 │       ├── database.py          # Engine, sessions, and the row-level-security scope for each request
 │       ├── models.py            # ORM mapping of every table
-│       ├── seed.py              # Demo data: Dan's Organization and Easton Youth Athletics
+│       ├── seed.py              # Demo data: three organizations, incl. the target league (Riverside)
 │       ├── routers/             # HTTP routes (scheduling.py) and the background run worker
 │       ├── services/            # The scheduling engine (see below)
 │       ├── scripts/dev_auth.py  # Dev signing key and tokens for local sign-in
@@ -48,11 +48,11 @@ Roughly in the order a schedule is built:
 
 | Module | What it does |
 | --- | --- |
-| `slot_carver.py` | Turns weekly slot rules into concrete time slots: safe across clock changes, skips blackouts, safe to re-run |
+| `slot_carver.py` | Keeps time slots in sync with the weekly slot rules: safe across clock changes, skips blackouts, removes stale free slots |
 | `problem.py` | Loads one season into plain data for the solver |
 | `unavailability.py` | Turns unavailability and blackout rows into concrete time windows |
 | `timeutil.py` | Local time to UTC conversion, and the `Interval` type |
-| `matchups.py` | Who plays whom, in rounds, with balanced home and away games |
+| `matchups.py` | Who plays whom, in rounds; when a pair meets twice, each team hosts once |
 | `eligibility.py` | Which slots each game could use |
 | `precheck.py` | Capacity checks before solving, in plain language |
 | `scheduler.py` | The CP-SAT model: hard rules, soft goals, round windows with a fallback, explanations when a season can't be scheduled |
@@ -88,9 +88,9 @@ CI runs the same lint, migrations and tests.
 | `test_auth.py` | Missing, malformed, expired or wrongly signed tokens get 401; strangers and non-admins get 403; a first sign-in links the account; routes return 503 until auth is configured |
 | `test_api.py` | The full API flow, 409 conflicts, cross-organization access refused, readable error details |
 | `test_runs.py` | One active run per season, failures recorded on the run, recovery after a restart, the real background worker |
-| `test_scheduler.py` | Solver rules, even pacing, round windows and the fallback, the quality report, the seed league end to end |
-| `test_slot_carver.py` | Slot generation across clock changes, blackouts, re-runs and conflicts |
-| `test_matchups.py` | Every team plays exactly `games_per_team`, rounds, home and away balance, for 2 to 10 teams |
+| `test_scheduler.py` | Solver rules, fallback game times, back-to-back choices, pacing, round windows, the quality report, and the seed and target leagues end to end |
+| `test_slot_carver.py` | Slot generation across clock changes, blackouts, re-runs, conflicts, and syncing when rules change |
+| `test_matchups.py` | Exact game counts, rounds, and the home/away split per pair, for divisions of 2 to 12 teams |
 | `test_unavailability.py` | Weekly, whole-day and date-range windows |
 
 ### Running the API
