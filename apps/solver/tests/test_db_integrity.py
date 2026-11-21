@@ -18,6 +18,8 @@ from models import (
     Event,
     OfficialBooking,
     Organization,
+    Season,
+    SlotRule,
     Sport,
     TeamBooking,
     TeamCoach,
@@ -322,6 +324,34 @@ def test_season_and_division_values_are_checked(db):
         league.divisions["12U"].games_per_team = 0
     with rejected(db, "23514", "divisions_max_games_per_week_check"):
         league.divisions["12U"].max_games_per_week = -1
+
+
+def test_a_division_sets_one_game_count_at_most(db):
+    # docs/MVP.md E8: "meet each opponent N times" or "play G games", never both
+    league = make_league(db)  # divisions start with games_per_team=3
+    with rejected(db, "23514", "divisions_one_game_count_check"):
+        league.divisions["12U"].meetings_per_opponent = 2
+    with rejected(db, "23514", "divisions_meetings_per_opponent_check"):
+        league.divisions["12U"].games_per_team = None
+        league.divisions["12U"].meetings_per_opponent = 0
+    league.divisions["12U"].games_per_team = None
+    league.divisions["12U"].meetings_per_opponent = 2
+    db.flush()
+
+
+def test_a_slot_can_only_link_to_a_rule_of_its_own_season(db):
+    league = make_league(db)
+    other_season = Season(organization_id=league.org.id, sport_id=league.sport.id, name="Fall",
+                          start_date=league.season.start_date, end_date=league.season.end_date)
+    db.add(other_season)
+    db.flush()
+    other_rule = SlotRule(organization_id=league.org.id, season_id=other_season.id, field_id=league.fields[0].id,
+                          day_of_week=0, start_time=clock(16), end_time=clock(18), slot_duration_mins=120)
+    db.add(other_rule)
+    db.flush()
+    slot = add_slot(db, league, 0, local(2027, 4, 5, 16))
+    with rejected(db, "23503", "time_slots_slot_rule_season_fkey"):
+        slot.slot_rule_id = other_rule.id
 
 
 # ---------------------------------------------------------------------------

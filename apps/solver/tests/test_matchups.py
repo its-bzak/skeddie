@@ -76,6 +76,56 @@ def test_division_games_carry_their_round_and_published_games_leave_theirs():
     assert Counter(g.round for g in remaining) == Counter({0: 1, 1: 2, 2: 2})
 
 
+def division(teams, *, meetings=None, games=None) -> DivisionInfo:
+    return DivisionInfo(uuid.uuid4(), "D", games, None, tuple(teams), meetings_per_opponent=meetings)
+
+
+def hosting(games):
+    hosted = Counter((g.home_team_id, g.away_team_id) for g in games)
+    pairs = {frozenset(matchup) for matchup in hosted}
+    return hosted, [tuple(sorted(pair, key=str)) for pair in pairs]
+
+
+@pytest.mark.parametrize("n", range(2, 13))
+def test_double_round_robin_gives_every_pair_one_home_and_one_away_game(n):
+    # docs/MVP.md E13, E14
+    games = division_games(division(team_ids(n), meetings=2), [])
+    hosted, pairs = hosting(games)
+    assert len(games) == n * (n - 1)
+    assert len(pairs) == n * (n - 1) // 2
+    assert all(hosted[(a, b)] == 1 and hosted[(b, a)] == 1 for a, b in pairs)
+    home = Counter(g.home_team_id for g in games)
+    assert set(home.values()) == {n - 1}
+
+
+@pytest.mark.parametrize("n,meetings", [(n, m) for n in range(2, 11) for m in (1, 3, 4)])
+def test_any_number_of_meetings_splits_hosting_as_evenly_as_possible(n, meetings):
+    games = division_games(division(team_ids(n), meetings=meetings), [])
+    hosted, pairs = hosting(games)
+    for a, b in pairs:
+        assert hosted[(a, b)] + hosted[(b, a)] == meetings
+        assert abs(hosted[(a, b)] - hosted[(b, a)]) <= 1
+    home, away = Counter(g.home_team_id for g in games), Counter(g.away_team_id for g in games)
+    assert all(abs(home[t] - away[t]) <= 1 for t in set(home) | set(away))
+
+
+def test_a_partial_season_with_repeat_meetings_still_splits_each_pair():
+    teams = team_ids(6)
+    games = division_games(division(teams, games=8), [])  # one full round robin plus 3 repeat meetings
+    hosted, pairs = hosting(games)
+    assert all(abs(hosted[(a, b)] - hosted[(b, a)]) <= 1 for a, b in pairs)
+
+
+def test_a_published_game_keeps_the_pairs_home_and_away_split():
+    teams = team_ids(4)
+    plan = division(teams, meetings=2)
+    first = division_games(plan, [])[0]
+    remaining = division_games(plan, [_fixed(plan, first.home_team_id, first.away_team_id)])
+    hosted, _ = hosting(remaining)
+    assert hosted[(first.home_team_id, first.away_team_id)] == 0
+    assert hosted[(first.away_team_id, first.home_team_id)] == 1
+
+
 def test_seed_shape_is_a_single_round_robin():
     teams = team_ids(8)
     pairs = pairings(teams, 7)
@@ -87,7 +137,7 @@ def test_rejects_tiny_or_unconfigured_divisions():
     with pytest.raises(MatchupError, match="at least 2 teams"):
         pairings(team_ids(1), 3)
     division = DivisionInfo(uuid.uuid4(), "U10", None, 1, tuple(team_ids(4)))
-    with pytest.raises(MatchupError, match="games_per_team"):
+    with pytest.raises(MatchupError, match="no game count set"):
         division_games(division, [])
 
 

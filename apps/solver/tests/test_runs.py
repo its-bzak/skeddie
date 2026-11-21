@@ -61,6 +61,20 @@ def test_run_values_are_checked(db):
 # ---------------------------------------------------------------------------
 
 
+def test_the_default_time_limit_depends_on_league_size(db):
+    # docs/MVP.md E21: small leagues keep 2 minutes, the target league size gets 6
+    expected = {
+        "Dan's Organization": (112, 120),
+        "Easton Youth Athletics": (6, 120),
+        "Riverside Youth Basketball": (410, 360),
+    }
+    for org_name, (games, limit) in expected.items():
+        season = season_of(db, org_name)
+        assert (runs.planned_game_count(db, season.id), runs.default_time_limit_seconds(db, season.id)) == (
+            games, limit
+        ), org_name
+
+
 def test_create_run_reports_the_run_already_in_progress(db):
     season = season_of(db, "Dan's Organization")
     dan = admin_of(db, "Dan's Organization")

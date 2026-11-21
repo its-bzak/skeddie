@@ -5,6 +5,7 @@ import pytest
 from sqlalchemy import func, select
 
 from models import Field, Organization, Season, SlotRule, Sport, TimeSlot, Unavailability, Venue
+from services.problem import load_problem
 from services.slot_carver import (
     RuleSpec,
     SlotGenerationError,
@@ -12,7 +13,7 @@ from services.slot_carver import (
     find_overlapping_rules,
     generate_time_slots,
 )
-from tests.helpers import NEW_YORK, local, make_league
+from tests.helpers import NEW_YORK, add_game, add_slot, local, make_league
 
 UTC = timezone.utc
 
@@ -82,7 +83,7 @@ def test_overlapping_rules_are_detected_but_adjacent_ones_are_not():
 # ---------------------------------------------------------------------------
 
 
-def add_rule(db, league, field_index, day_of_week, start, end, minutes=120, division=None):
+def add_rule(db, league, field_index, day_of_week, start, end, minutes=120, division=None, fallback=False):
     slot_rule = SlotRule(
         organization_id=league.org.id,
         season_id=league.season.id,
@@ -92,6 +93,7 @@ def add_rule(db, league, field_index, day_of_week, start, end, minutes=120, divi
         start_time=start,
         end_time=end,
         slot_duration_mins=minutes,
+        is_fallback=fallback,
     )
     db.add(slot_rule)
     db.flush()
@@ -170,7 +172,7 @@ def test_conflict_with_another_seasons_slot_writes_nothing(db):
 
     with pytest.raises(SlotGenerationError) as info:
         generate_time_slots(db, league.season.id)
-    assert any("from another season" in p for p in info.value.problems)
+    assert any("belongs to another season" in p for p in info.value.problems)
     assert slot_count(db, league.season.id) == 0
 
 
@@ -229,3 +231,77 @@ def test_seed_season_generates_slots_around_memorial_day(db):
 
     easton = db.scalar(select(Season).join(Organization).where(Organization.name == "Easton Youth Athletics"))
     assert generate_time_slots(db, easton.id).created == 0  # Easton has no slot rules
+
+
+# ---------------------------------------------------------------------------
+# Keeping slots in sync with the rules (docs/MVP.md E12)
+# ---------------------------------------------------------------------------
+
+
+def season_slots(db, season_id) -> list[TimeSlot]:
+    return db.scalars(select(TimeSlot).where(TimeSlot.season_id == season_id).order_by(TimeSlot.start_time)).all()
+
+
+def test_removing_a_rule_removes_its_free_slots(db):
+    league = make_league(db)  # three Mondays and three Wednesdays in the season
+    add_rule(db, league, 0, 0, time(16), time(20))
+    wednesday = add_rule(db, league, 0, 2, time(16), time(20))
+    assert generate_time_slots(db, league.season.id).created == 12
+
+    db.delete(wednesday)
+    db.flush()
+    result = generate_time_slots(db, league.season.id)
+    assert (result.created, result.already_present, result.removed) == (0, 6, 6)
+    assert {s.start_time.astimezone(NEW_YORK).weekday() for s in season_slots(db, league.season.id)} == {0}
+
+
+def test_shortening_a_rule_keeps_booked_slots_and_reports_them(db):
+    league = make_league(db)
+    monday = add_rule(db, league, 0, 0, time(16), time(20))
+    generate_time_slots(db, league.season.id)
+    late_slot = next(s for s in season_slots(db, league.season.id) if s.start_time == local(2027, 4, 5, 18))
+    add_game(db, league, "A", "B", late_slot)
+
+    monday.end_time = time(18)
+    db.flush()
+    result = generate_time_slots(db, league.season.id)
+    assert (result.created, result.already_present, result.removed) == (0, 3, 2)
+    assert len(result.stale_booked) == 1 and "holds a game" in result.stale_booked[0]
+    assert late_slot in season_slots(db, league.season.id)
+
+
+def test_a_new_slot_cannot_overlap_a_booked_stale_slot(db):
+    league = make_league(db)
+    monday = add_rule(db, league, 0, 0, time(16), time(18))
+    generate_time_slots(db, league.season.id)
+    booked = season_slots(db, league.season.id)[0]
+    add_game(db, league, "A", "B", booked)
+
+    monday.start_time, monday.end_time = time(17), time(19)
+    db.flush()
+    with pytest.raises(SlotGenerationError) as info:
+        generate_time_slots(db, league.season.id)
+    assert any("holds a game; move or cancel that game first" in p for p in info.value.problems)
+
+
+def test_slots_link_to_their_rule_and_follow_its_fallback_flag(db):
+    league = make_league(db)
+    saturday = add_rule(db, league, 0, 5, time(10), time(12))
+    tuesday = add_rule(db, league, 1, 1, time(18), time(20), fallback=True)
+    generate_time_slots(db, league.season.id)
+    assert {s.slot_rule_id for s in season_slots(db, league.season.id)} == {saturday.id, tuesday.id}
+
+    problem = load_problem(db, league.season.id)
+    fallback_days = {problem.date_of(s.start).weekday() for s in problem.slots if s.is_fallback}
+    preferred_days = {problem.date_of(s.start).weekday() for s in problem.slots if not s.is_fallback}
+    assert (fallback_days, preferred_days) == ({1}, {5})
+
+
+def test_slots_created_before_rule_links_are_linked_on_the_next_sync(db):
+    league = make_league(db)
+    legacy = add_slot(db, league, 0, local(2027, 4, 5, 16))  # no slot_rule_id, as before migration 005
+    monday = add_rule(db, league, 0, 0, time(16), time(18))
+    result = generate_time_slots(db, league.season.id)
+    assert (result.created, result.already_present, result.removed) == (2, 1, 0)
+    db.refresh(legacy)
+    assert legacy.slot_rule_id == monday.id

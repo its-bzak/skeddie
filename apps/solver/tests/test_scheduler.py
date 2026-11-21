@@ -26,15 +26,22 @@ MONDAYS = [date(2027, 4, 5), date(2027, 4, 12), date(2027, 4, 19)]
 
 
 class ProblemBuilder:
-    def __init__(self, divisions: dict[str, list[str]], games_per_team: int = 3, cap: int | None = 2,
-                 coaches: dict[str, list[str]] | None = None):
+    def __init__(self, divisions: dict[str, list[str]], games_per_team: int | None = 3, cap: int | None = 2,
+                 coaches: dict[str, list[str]] | None = None, meetings: int | None = None,
+                 back_to_back: bool = False):
         self.ids: dict[str, uuid.UUID] = {}
         self.divisions: dict[uuid.UUID, DivisionInfo] = {}
         team_division: dict[str, uuid.UUID] = {}
         for div_name, team_names in divisions.items():
             div_id = self.id(div_name)
             self.divisions[div_id] = DivisionInfo(
-                div_id, div_name, games_per_team, cap, tuple(self.id(t) for t in team_names)
+                div_id,
+                div_name,
+                None if meetings else games_per_team,
+                cap,
+                tuple(self.id(t) for t in team_names),
+                meetings_per_opponent=meetings,
+                allow_back_to_back_days=back_to_back,
             )
             for team_name in team_names:
                 team_division[team_name] = div_id
@@ -62,14 +69,15 @@ class ProblemBuilder:
     def id(self, name: str) -> uuid.UUID:
         return self.ids.setdefault(name, uuid.uuid5(uuid.NAMESPACE_DNS, name))
 
-    def slots_at(self, days, hours, fields=2, minutes=120, division: str | None = None):
+    def slots_at(self, days, hours, fields=2, minutes=120, division: str | None = None, fallback: bool = False):
         for day in days:
             for hour in hours:
                 start = datetime.combine(day, time(hour), tzinfo=NEW_YORK).astimezone(timezone.utc)
                 for f in range(fields):
                     self.slots.append(
                         SlotInfo(uuid.uuid4(), self.id(f"Court {f + 1}"), f"Court {f + 1}", start,
-                                 start + timedelta(minutes=minutes), self.id(division) if division else None)
+                                 start + timedelta(minutes=minutes), self.id(division) if division else None,
+                                 is_fallback=fallback)
                     )
         return self
 
@@ -251,8 +259,40 @@ def test_schedule_quality_counts_each_soft_goal():
     # A plays all 3 games in the first two days of a six-week window: twice on
     # Monday, then Tuesday. Off pace by 2, 2, 1, 1 and 0 at the five Sundays.
     assert schedule_quality(problem, games, assignment, proven_optimal=False) == ScheduleQuality(
-        off_pace_games=6, same_day_doubles=1, back_to_backs=1, proven_optimal=False
+        off_pace_games=6, same_day_doubles=1, back_to_backs=1, fallback_games=0,
+        most_fallback_games_for_one_team=0, proven_optimal=False,
     )
+
+
+def test_fallback_slots_are_used_only_when_needed_and_spread_fairly():
+    # E16: 6 games, 4 preferred Saturday slots, plenty of Tuesday fallback slots
+    saturdays, tuesdays = [date(2027, 4, 10), date(2027, 4, 17)], [date(2027, 4, 13), date(2027, 4, 20)]
+    builder = ProblemBuilder({"U10": ["A", "B", "C", "D"]}, cap=None, meetings=1)
+    builder.slots_at(saturdays, [10, 12], fields=1).slots_at(tuesdays, [18], fields=2, fallback=True)
+    problem = builder.season(date(2027, 4, 5), date(2027, 4, 25)).build()
+    games, placed, result = solved(problem)
+    quality = schedule_quality(problem, games, result.assignment, proven_optimal=False)
+    assert (quality.fallback_games, quality.most_fallback_games_for_one_team) == (2, 1)
+
+    # With enough preferred slots, no fallback slot is used at all
+    builder.slots_at([date(2027, 4, 24)], [10, 12], fields=1)
+    problem = builder.build()
+    games, placed, result = solved(problem)
+    assert schedule_quality(problem, games, result.assignment, proven_optimal=False).fallback_games == 0
+
+
+def test_back_to_back_days_are_fine_only_where_the_division_allows_them():
+    # Two meetings, and the only slots are Saturday and Sunday of one weekend.
+    # Back-to-backs are counted per team, so both teams count one when avoided.
+    weekend = [date(2027, 4, 10), date(2027, 4, 11)]
+    for allowed, expected_back_to_backs in ((True, 0), (False, 2)):
+        builder = ProblemBuilder({"U10": ["A", "B"]}, cap=None, meetings=2, back_to_back=allowed)
+        problem = builder.slots_at(weekend, [10], fields=1).build()
+        games, placed, result = solved(problem)
+        quality = schedule_quality(problem, games, result.assignment, proven_optimal=False)
+        assert quality.back_to_backs == expected_back_to_backs
+        if allowed:
+            assert result.objective == 0
 
 
 def test_precheck_mentions_the_makeup_window_when_short_of_slots():
@@ -337,8 +377,19 @@ def test_validator_catches_every_kind_of_violation():
     assert "A plays 2 games (expected 1)" in text_out
 
 
+def test_validator_rejects_a_pair_hosted_twice_by_one_team():
+    # E14: in a double round robin each team is home exactly once against each opponent
+    builder = ProblemBuilder({"U10": ["A", "B"]}, cap=None, meetings=2, back_to_back=True)
+    problem = builder.slots_at([date(2027, 4, 10), date(2027, 4, 11)], [10], fields=1).build()
+    a, b = builder.id("A"), builder.id("B")
+    division = builder.id("U10")
+    games = [Game(0, division, a, b), Game(1, division, a, b)]
+    violations = validate_schedule(problem, games, {0: problem.slots[0].id, 1: problem.slots[1].id})
+    assert violations == ["A hosts 2 of its 2 games against B"]
+
+
 # ---------------------------------------------------------------------------
-# The seed league, end to end through the database
+# The seed leagues, end to end through the database
 # ---------------------------------------------------------------------------
 
 
@@ -361,7 +412,7 @@ def test_seed_league_schedules_with_every_rule_respected(db):
     assert outcome.ok, outcome.issues
     assert outcome.games_scheduled == 112
     assert outcome.objective == 0  # no same-day, back-to-back or crowded weeks, and evenly paced
-    assert outcome.quality == ScheduleQuality(0, 0, 0, proven_optimal=True)
+    assert outcome.quality == ScheduleQuality(0, 0, 0, 0, 0, proven_optimal=True)
 
     teams = {t.name: t.id for t in db.scalars(select(Team).where(Team.season_id == season.id))}
     rows = scheduled_games(db, season.id)
@@ -449,6 +500,34 @@ def test_blackouts_added_after_slot_generation_and_the_makeup_window_are_respect
     assert outcome.ok, outcome.issues
     game_dates = {start.astimezone(NEW_YORK).date() for _, start, _ in scheduled_games(db, league.season.id)}
     assert game_dates == {date(2027, 4, 5), date(2027, 4, 7), date(2027, 4, 14)}
+
+
+def test_target_league_double_round_robin_with_weeknight_fallback(db):
+    """docs/MVP.md E13, E14, E16: Riverside's divisions of 8, 10, 12 and 12 teams meet twice."""
+    season = db.scalar(select(Season).join(Organization).where(Organization.name == "Riverside Youth Basketball"))
+    generate_time_slots(db, season.id)
+    outcome = schedule_season(db, season.id, time_limit_seconds=30)
+    assert outcome.ok, outcome.issues
+    assert outcome.games_scheduled == 410
+
+    rows = scheduled_games(db, season.id)
+    hosted = Counter((event.home_team_id, event.away_team_id) for event, _, _ in rows)
+    pairs = {frozenset(matchup) for matchup in hosted}
+    assert len(pairs) == 28 + 45 + 66 + 66
+    for pair in pairs:
+        a, b = tuple(pair)
+        assert hosted[(a, b)] == 1 and hosted[(b, a)] == 1  # one home, one away
+    games_per_team = Counter(t for event, _, _ in rows for t in (event.home_team_id, event.away_team_id))
+    assert set(games_per_team.values()) == {14, 18, 22}  # 2 x (teams - 1)
+
+    # Weekends hold 390 games, so at least 20 need a weeknight; far fewer than
+    # the 52 weeknight slots are used. How evenly they are spread depends on how
+    # far the solve gets in 30 seconds (measurements in docs/MVP.md E21), so this
+    # only checks that no team carries a large share.
+    quality = outcome.quality
+    assert 20 <= quality.fallback_games <= 30
+    assert quality.most_fallback_games_for_one_team <= 5
+    assert quality.back_to_backs == 0  # Saturday + Sunday is fine in these divisions
 
 
 def test_season_without_slots_fails_precheck(db):

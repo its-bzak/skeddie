@@ -1,4 +1,4 @@
-from collections import defaultdict
+from collections import Counter, defaultdict
 from datetime import datetime
 
 import pytest
@@ -12,7 +12,14 @@ from models import Division, Event, Organization, Season, TimeSlot, User
 from routers.scheduling import get_run_submitter
 from services.runs import create_run, execute_run
 
-PERFECT = {"off_pace_games": 0, "same_day_doubles": 0, "back_to_backs": 0, "proven_optimal": True}
+PERFECT = {
+    "off_pace_games": 0,
+    "same_day_doubles": 0,
+    "back_to_backs": 0,
+    "fallback_games": 0,
+    "most_fallback_games_for_one_team": 0,
+    "proven_optimal": True,
+}
 DAN = "dan@dansorg.example.com"  # admin of Dan's Organization (seed data)
 ALEX = "admin@eastonyouth.example.com"  # admin of Easton Youth Athletics
 
@@ -106,9 +113,12 @@ def test_moving_a_game_onto_a_teams_other_game_is_a_409_naming_the_team(client, 
         by_team[e["home_team"]["name"]].append(e)
         by_team[e["away_team"]["name"]].append(e)
 
-    # Team 1B plays `anchor` at time T. Free a court at T by cancelling a game
-    # that does not involve 1B, then try to move another 1B game onto it.
-    anchor, mover = by_team["Team 1B"][0], by_team["Team 1B"][1]
+    # Team 1B plays `anchor` at time T alongside another game. Free that court by
+    # cancelling the other game, then try to move another 1B game onto it.
+    # Which 1B game shares its time varies between solves, so look for one.
+    games_at = Counter(e["slot"]["start_time"] for e in events)
+    anchor = next(e for e in by_team["Team 1B"] if games_at[e["slot"]["start_time"]] > 1)
+    mover = next(e for e in by_team["Team 1B"] if e["id"] != anchor["id"])
     at_t = [e for e in events if e["slot"]["start_time"] == anchor["slot"]["start_time"]]
     victim = next(e for e in at_t if "Team 1B" not in (e["home_team"]["name"], e["away_team"]["name"]))
     assert client.patch(f"/orgs/{org.id}/events/{victim['id']}", json={"status": "Cancelled"}).status_code == 200
@@ -207,5 +217,6 @@ def test_easton_without_slots_gets_readable_issues(client, db, issue_token):
     org, season = org_and_season(db, "Easton Youth Athletics")
     url = f"/orgs/{org.id}/seasons/{season.id}/schedule-runs"
     run = client.post(url, headers=bearer(issue_token(ALEX))).json()
+    assert run["time_limit_seconds"] == 120  # no limit given: chosen by league size
     assert run["status"] == "precheck_failed"
     assert any("open time slots" in issue for issue in run["issues"])
