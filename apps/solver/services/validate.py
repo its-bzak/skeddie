@@ -115,8 +115,41 @@ def validate_schedule(problem: Problem, games: list[Game], assignment: dict[int,
     for team in problem.teams.values():
         if team.division_id not in scheduled_divisions:
             continue
-        expected = problem.divisions[team.division_id].games_per_team
+        expected = problem.divisions[team.division_id].planned_games_per_team
         if expected is not None and per_team[team.id] != expected:
             violations.append(f"{team.name} plays {per_team[team.id]} games (expected {expected})")
+
+    # Home/away per pair (docs/MVP.md E14): two teams that meet more than once
+    # share hosting, so in a double round robin each is home exactly once.
+    hosted: Counter = Counter()
+    meetings: Counter = Counter()
+    for home, away in [(g.home_team_id, g.away_team_id) for g in games] + [
+        (f.home_team_id, f.away_team_id) for f in problem.fixed_games
+    ]:
+        hosted[(home, away)] += 1
+        meetings[frozenset((home, away))] += 1
+    for pair, count in meetings.items():
+        a, b = sorted(pair, key=str)
+        if abs(hosted[(a, b)] - hosted[(b, a)]) > 1:
+            busier = a if hosted[(a, b)] > hosted[(b, a)] else b
+            other = b if busier == a else a
+            violations.append(
+                f"{team_name(busier)} hosts {max(hosted[(a, b)], hosted[(b, a)])} of its {count} games "
+                f"against {team_name(other)}"
+            )
+
+    # "Meet each opponent N times": every pair in the division meets exactly N times.
+    for division_id in scheduled_divisions:
+        division = problem.divisions[division_id]
+        if division.meetings_per_opponent is None:
+            continue
+        team_ids = sorted(division.team_ids, key=str)
+        for i, a in enumerate(team_ids):
+            for b in team_ids[i + 1 :]:
+                if meetings[frozenset((a, b))] != division.meetings_per_opponent:
+                    violations.append(
+                        f"{team_name(a)} and {team_name(b)} meet {meetings[frozenset((a, b))]} times "
+                        f"(expected {division.meetings_per_opponent})"
+                    )
 
     return violations

@@ -33,8 +33,7 @@ from sqlalchemy.orm import Session, aliased
 from auth import CurrentUser, current_user, org_admin_db
 from database import SessionLocal, get_db, scope_session
 from models import Coach, Division, Event, Field, Official, ScheduleRun, Season, Team, TimeSlot, User
-from services.persist import DEFAULT_TIME_LIMIT_SECONDS
-from services.runs import RunAlreadyActive, create_run, execute_run
+from services.runs import RunAlreadyActive, create_run, default_time_limit_seconds, execute_run
 from services.slot_carver import SlotGenerationError, generate_time_slots
 
 log = logging.getLogger(__name__)
@@ -54,12 +53,15 @@ UUID_RE = re.compile(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{
 class SlotGenerationOut(BaseModel):
     created: int
     already_present: int
+    removed: int
     blacked_out: int
+    stale_booked: list[str]
     skipped: list[str]
 
 
 class ScheduleRunRequest(BaseModel):
-    time_limit_seconds: int = PydanticField(default=DEFAULT_TIME_LIMIT_SECONDS, ge=1, le=900)
+    # Omitted: chosen by league size (2 minutes under 200 games, 6 minutes from 200).
+    time_limit_seconds: int | None = PydanticField(default=None, ge=1, le=900)
 
 
 class ScheduleRunOut(BaseModel):
@@ -255,7 +257,9 @@ def generate_slots(org_id: uuid.UUID, season_id: uuid.UUID, db: Session = Depend
     return SlotGenerationOut(
         created=result.created,
         already_present=result.already_present,
+        removed=result.removed,
         blacked_out=result.blacked_out,
+        stale_booked=result.stale_booked,
         skipped=result.skipped,
     )
 
@@ -276,8 +280,9 @@ def start_schedule_run(
     """Start replacing the season's Draft games with a new schedule. Published games are kept."""
     season = _season_in_org(db, org_id, season_id)
     body = body or ScheduleRunRequest()
+    time_limit = body.time_limit_seconds or default_time_limit_seconds(db, season.id)
     try:
-        run = create_run(db, season, body.time_limit_seconds, requested_by=user.id)
+        run = create_run(db, season, time_limit, requested_by=user.id)
     except RunAlreadyActive as exc:
         db.rollback()
         return JSONResponse(

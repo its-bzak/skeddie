@@ -28,13 +28,18 @@ Hard constraints
   * per team, per Monday-Sunday week (organization timezone), at most
     max_games_per_week games, counting Published games already on the calendar
 
-Soft goals (minimized): two games for a team on the same day, games on
-back-to-back days, more games in one week than an even spread needs, and
-falling off an even pace across the season (the band is defined in
-quality.py). Only games outside the pace band cost anything, so a well-paced
-schedule scores 0 and the solver can prove it optimal quickly. Each team's
-games per day and per week are counted once and shared by the weekly cap and
-every soft goal, which keeps the model small.
+Soft goals (minimized, heaviest first; docs/MVP.md E16):
+  * two games for a team on the same day
+  * games in fallback slots (e.g. weeknights), used only when preferred slots
+    run out, and spread fairly: the most fallback games any team has is
+    minimized too
+  * games on back-to-back days, only for divisions that avoid them (weekend
+    leagues play Saturday and Sunday)
+  * more games in one week than an even spread needs, and falling off an even
+    pace across the season (the band is defined in quality.py)
+Only games outside the pace band cost anything, so a well-paced schedule
+scores 0. Each team's games per day and per week are counted once and shared
+by the weekly cap and every soft goal, which keeps the model small.
 """
 
 import math
@@ -52,6 +57,8 @@ from services.problem import Problem, SlotInfo
 from services.quality import pace_band, pace_checkpoints, pacing_window
 
 SAME_DAY_WEIGHT = 10
+FALLBACK_WEIGHT = 4  # per game in a fallback slot
+FALLBACK_FAIRNESS_WEIGHT = 4  # per fallback game of the team that has the most
 BACK_TO_BACK_WEIGHT = 3
 WEEK_CROWDING_WEIGHT = 5
 PACE_WEIGHT = 2
@@ -199,10 +206,11 @@ def _solve_model(
     model = cp_model.CpModel()
 
     # Group interchangeable slots into time blocks; a block's representative
-    # slot carries its start/end. Fields are handed out in name order.
+    # slot carries its start/end. Fields are handed out in name order. A
+    # fallback slot is never interchangeable with a preferred one.
     blocks: dict[tuple, list[SlotInfo]] = defaultdict(list)
     for slot in problem.slots:
-        blocks[(slot.start, slot.end, slot.division_id)].append(slot)
+        blocks[(slot.start, slot.end, slot.division_id, slot.is_fallback)].append(slot)
     for members in blocks.values():
         members.sort(key=lambda s: (s.field_name, str(s.id)))
     block_key = {s.id: key for key, members in blocks.items() for s in members}
@@ -260,6 +268,16 @@ def _solve_model(
 
     window = pacing_window(problem)
     penalties: list[cp_model.LinearExprT] = []
+
+    # Fallback slots: each game in one costs FALLBACK_WEIGHT, and the most any
+    # single team has costs FALLBACK_FAIRNESS_WEIGHT per game, so the solver
+    # uses them only when it must and spreads them across teams.
+    fallback_vars = [var for entries in x_by_game.values() for slot, var in entries if slot.is_fallback]
+    most_fallback = model.new_int_var(0, len(games), "")
+    if fallback_vars:
+        penalties.append(FALLBACK_WEIGHT * sum(fallback_vars))
+        penalties.append(FALLBACK_FAIRNESS_WEIGHT * most_fallback)
+
     for team_id, team_games in games_by_team.items():
         division = problem.divisions[problem.teams[team_id].division_id]
         game_count = len(team_games)
@@ -296,10 +314,16 @@ def _solve_model(
                 model.add(same >= games_on[day] - 1)
                 penalties.append(SAME_DAY_WEIGHT * same)
             next_day = day + timedelta(days=1)
-            if next_day in games_on:
+            if not division.allow_back_to_back_days and next_day in games_on:
                 both = model.new_int_var(0, game_count * 2, "")
                 model.add(both >= games_on[day] + games_on[next_day] - 1)
                 penalties.append(BACK_TO_BACK_WEIGHT * both)
+
+        # Fallback slots (soft): this team's fallback games count toward the
+        # fairness maximum below.
+        team_fallback = [var for game in team_games for slot, var in x_by_game[game.index] if slot.is_fallback]
+        if team_fallback:
+            model.add(most_fallback >= sum(team_fallback))
 
         # Even spread across the weeks that have usable slots (soft)
         target = math.ceil(game_count / max(1, len(week_count)))

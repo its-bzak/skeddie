@@ -30,6 +30,7 @@ from models import (
     Field,
     Organization,
     Season,
+    SlotRule,
     Team,
     TeamBooking,
     TeamCoach,
@@ -49,6 +50,7 @@ class SlotInfo:
     start: datetime
     end: datetime
     division_id: uuid.UUID | None  # None = open to every division
+    is_fallback: bool = False  # used only when preferred slots run out
 
 
 @dataclass(frozen=True)
@@ -66,6 +68,22 @@ class DivisionInfo:
     games_per_team: int | None
     max_games_per_week: int | None  # None = no weekly cap
     team_ids: tuple[uuid.UUID, ...]
+    meetings_per_opponent: int | None = None  # set instead of games_per_team
+    allow_back_to_back_days: bool = False
+
+    @property
+    def planned_games_per_team(self) -> int | None:
+        """Games each team plays, whichever way the division sets it."""
+        return planned_games_per_team(self.games_per_team, self.meetings_per_opponent, len(self.team_ids))
+
+
+def planned_games_per_team(
+    games_per_team: int | None, meetings_per_opponent: int | None, team_count: int
+) -> int | None:
+    """Games each team plays: meetings x opponents, or the division's games_per_team."""
+    if meetings_per_opponent is not None:
+        return meetings_per_opponent * (team_count - 1)
+    return games_per_team
 
 
 @dataclass(frozen=True)
@@ -146,7 +164,13 @@ def load_problem(db: Session, season_id: uuid.UUID) -> Problem:
         team_ids_by_division[t.division_id].append(t.id)
     divisions = {
         d.id: DivisionInfo(
-            d.id, d.name, d.games_per_team, d.max_games_per_week, tuple(team_ids_by_division.get(d.id, ()))
+            d.id,
+            d.name,
+            d.games_per_team,
+            d.max_games_per_week,
+            tuple(team_ids_by_division.get(d.id, ())),
+            meetings_per_opponent=d.meetings_per_opponent,
+            allow_back_to_back_days=d.allow_back_to_back_days,
         )
         for d in divisions_rows
     }
@@ -168,8 +192,9 @@ def load_problem(db: Session, season_id: uuid.UUID) -> Problem:
     blackouts = load_field_blackouts(db, season.organization_id, fields, season.start_date, season.end_date, tz)
 
     slot_rows = db.execute(
-        select(TimeSlot, Field.name)
+        select(TimeSlot, Field.name, SlotRule.is_fallback)
         .join(Field, Field.id == TimeSlot.field_id)
+        .outerjoin(SlotRule, SlotRule.id == TimeSlot.slot_rule_id)
         .where(
             TimeSlot.season_id == season_id,
             TimeSlot.event_id.is_(None),
@@ -178,8 +203,8 @@ def load_problem(db: Session, season_id: uuid.UUID) -> Problem:
         .order_by(TimeSlot.start_time, Field.name)
     ).all()
     slots = [
-        SlotInfo(s.id, s.field_id, field_name, s.start_time, s.end_time, s.division_id)
-        for s, field_name in slot_rows
+        SlotInfo(s.id, s.field_id, field_name, s.start_time, s.end_time, s.division_id, bool(is_fallback))
+        for s, field_name, is_fallback in slot_rows
         if local_date(s.start_time, tz) <= playable_end
         and not overlaps_any(blackouts.get(s.field_id, []), s.start_time, s.end_time)
     ]

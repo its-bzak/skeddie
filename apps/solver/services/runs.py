@@ -17,17 +17,49 @@ import logging
 import uuid
 from datetime import datetime, timezone
 
-from sqlalchemy import select, text
+from sqlalchemy import func, select, text
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
-from models import ScheduleRun, Season
+from models import Division, ScheduleRun, Season, Team
 from services.persist import schedule_season
+from services.problem import planned_games_per_team
 
 log = logging.getLogger(__name__)
 
 ACTIVE_STATUSES = ("queued", "running")
 INTERRUPTED_MESSAGE = "Interrupted by a server restart; start a new run."
+
+# Default time limits when a run doesn't set one (docs/MVP.md E21). A run
+# stops as soon as its schedule is proven best, so small leagues finish in
+# seconds either way; larger leagues get time to make weeknight games as few
+# and as fairly spread as possible. Measured: the 410-game target league needs
+# about 260 s for the proven-best schedule.
+LARGE_LEAGUE_GAMES = 200
+SMALL_LEAGUE_TIME_LIMIT_SECONDS = 120
+LARGE_LEAGUE_TIME_LIMIT_SECONDS = 360
+
+
+def planned_game_count(db: Session, season_id: uuid.UUID) -> int:
+    """How many games the season's divisions call for, from their settings and team counts."""
+    divisions = db.execute(
+        select(Division.games_per_team, Division.meetings_per_opponent, func.count(Team.id))
+        .outerjoin(Team, Team.division_id == Division.id)
+        .where(Division.season_id == season_id)
+        .group_by(Division.id)
+    ).all()
+    total = 0
+    for games_per_team, meetings_per_opponent, team_count in divisions:
+        per_team = planned_games_per_team(games_per_team, meetings_per_opponent, team_count)
+        if per_team and team_count >= 2:
+            total += per_team * team_count // 2
+    return total
+
+
+def default_time_limit_seconds(db: Session, season_id: uuid.UUID) -> int:
+    if planned_game_count(db, season_id) >= LARGE_LEAGUE_GAMES:
+        return LARGE_LEAGUE_TIME_LIMIT_SECONDS
+    return SMALL_LEAGUE_TIME_LIMIT_SECONDS
 
 
 class RunAlreadyActive(Exception):

@@ -1,11 +1,17 @@
-"""Turn weekly SlotRules into concrete TimeSlots for a season.
+"""Keep a season's TimeSlots in sync with its SlotRules (docs/MVP.md E12, AD5).
 
 A rule such as "Court 1, Mondays 16:00-20:00, 120-minute slots" becomes one
 TimeSlot per full slot on every matching date of the season, converted from the
-organization's timezone to UTC.
+organization's timezone to UTC. Each slot records the rule that produced it.
 
-Generation is all-or-nothing and safe to re-run: slots that already exist are
-left alone, and any conflict is reported before anything is written.
+Every run syncs, all-or-nothing, and is safe to repeat:
+  * slots the rules produce that don't exist yet are created
+  * existing slots the rules still produce are kept and linked to their rule
+  * free slots no rule produces anymore (a rule was removed or shortened, or a
+    blackout was added) are deleted
+  * slots no rule produces anymore that still hold a game are left alone and
+    reported, so the admin can move the game first
+Any conflict is reported before anything is written.
 
 Slots that overlap a field, venue or organization blackout are not created.
 Slots in the season's makeup window are created; the solver keeps them free so
@@ -18,7 +24,7 @@ from dataclasses import dataclass, field
 from datetime import date, datetime, time, timedelta
 from zoneinfo import ZoneInfo
 
-from sqlalchemy import select
+from sqlalchemy import delete, select
 from sqlalchemy.orm import Session
 
 from models import Field, Organization, Season, SlotRule, TimeSlot
@@ -62,7 +68,9 @@ class CarveResult:
 class SlotGenerationResult:
     created: int
     already_present: int
+    removed: int  # free slots no rule produces anymore
     blacked_out: int
+    stale_booked: list[str]  # slots no rule produces anymore that still hold a game
     skipped: list[str]
 
 
@@ -116,11 +124,11 @@ def find_overlapping_rules(rules: list[RuleSpec]) -> list[tuple[RuleSpec, RuleSp
 
 
 def generate_time_slots(db: Session, season_id: uuid.UUID) -> SlotGenerationResult:
-    """Create the season's TimeSlots from its SlotRules. The caller commits.
+    """Sync the season's TimeSlots with its SlotRules. The caller commits.
 
     Raises SlotGenerationError (and writes nothing) if a rule is on a field of
     the wrong sport, two rules overlap, or a new slot would overlap a slot that
-    already exists on the same field (for example from another season).
+    stays: one holding a game, or one from another season on the same field.
     """
     season = db.get(Season, season_id)
     if season is None:
@@ -159,7 +167,7 @@ def generate_time_slots(db: Session, season_id: uuid.UUID) -> SlotGenerationResu
     blackouts = load_field_blackouts(
         db, season.organization_id, list(fields.values()), season.start_date, season.end_date, tz
     )
-    carved: list[CarvedSlot] = []
+    desired: dict[tuple[uuid.UUID, datetime, datetime], CarvedSlot] = {}
     skipped: list[str] = []
     blacked_out = 0
     for rule in rules:
@@ -168,47 +176,58 @@ def generate_time_slots(db: Session, season_id: uuid.UUID) -> SlotGenerationResu
             if overlaps_any(blackouts[slot.field_id], slot.start, slot.end):
                 blacked_out += 1
             else:
-                carved.append(slot)
+                desired[(slot.field_id, slot.start, slot.end)] = slot
         skipped.extend(f"{describe(rule)} on {note}" for note in result.skipped)
 
-    if not carved:
-        return SlotGenerationResult(created=0, already_present=0, blacked_out=blacked_out, skipped=skipped)
-
-    window_start = min(s.start for s in carved)
-    window_end = max(s.end for s in carved)
-    existing = db.scalars(
-        select(TimeSlot).where(
-            TimeSlot.field_id.in_(fields.keys()),
-            TimeSlot.start_time < window_end,
-            TimeSlot.end_time > window_start,
-        )
-    ).all()
-    existing_by_field: dict[uuid.UUID, list[TimeSlot]] = defaultdict(list)
-    exact: set[tuple[uuid.UUID, datetime, datetime]] = set()
+    # Sort the season's existing slots: still wanted, stale and free (removed),
+    # or stale but holding a game (left alone and reported).
+    existing = db.scalars(select(TimeSlot).where(TimeSlot.season_id == season_id)).all()
+    field_names = dict(
+        db.execute(select(Field.id, Field.name).where(Field.organization_id == season.organization_id)).all()
+    )
+    kept: list[tuple[TimeSlot, CarvedSlot]] = []
+    stale_free: list[TimeSlot] = []
+    stale_booked: list[TimeSlot] = []
     for slot in existing:
-        existing_by_field[slot.field_id].append(slot)
-        if slot.season_id == season_id:
-            exact.add((slot.field_id, slot.start_time, slot.end_time))
-
-    to_create: list[CarvedSlot] = []
-    already_present = 0
-    for slot in carved:
-        if (slot.field_id, slot.start, slot.end) in exact:
-            already_present += 1
-            continue
-        clash = next(
-            (e for e in existing_by_field[slot.field_id] if e.start_time < slot.end and slot.start < e.end_time),
-            None,
-        )
-        if clash is not None:
-            local = slot.start.astimezone(tz)
-            problems.append(
-                f"{fields[slot.field_id].name} {local:%Y-%m-%d %H:%M}: overlaps an existing slot "
-                f"({clash.start_time.astimezone(tz):%H:%M}-{clash.end_time.astimezone(tz):%H:%M})"
-                + ("" if clash.season_id == season_id else " from another season")
-            )
+        wanted = desired.get((slot.field_id, slot.start_time, slot.end_time))
+        if wanted is not None:
+            kept.append((slot, wanted))
+        elif slot.event_id is None:
+            stale_free.append(slot)
         else:
-            to_create.append(slot)
+            stale_booked.append(slot)
+    kept_keys = {(slot.field_id, slot.start_time, slot.end_time) for slot, _ in kept}
+    to_create = [slot for key, slot in desired.items() if key not in kept_keys]
+
+    def local_label(field_id: uuid.UUID, start: datetime, end: datetime) -> str:
+        return f"{field_names[field_id]} {start.astimezone(tz):%Y-%m-%d %H:%M}-{end.astimezone(tz):%H:%M}"
+
+    # A new slot may not overlap a slot that stays: a booked stale one, or one
+    # from another season on the same field.
+    blockers: dict[uuid.UUID, list[tuple[TimeSlot, str]]] = defaultdict(list)
+    for slot in stale_booked:
+        blockers[slot.field_id].append((slot, "holds a game; move or cancel that game first"))
+    if to_create:
+        window_start = min(s.start for s in to_create)
+        window_end = max(s.end for s in to_create)
+        for slot in db.scalars(
+            select(TimeSlot).where(
+                TimeSlot.field_id.in_({s.field_id for s in to_create}),
+                TimeSlot.season_id != season_id,
+                TimeSlot.start_time < window_end,
+                TimeSlot.end_time > window_start,
+            )
+        ):
+            blockers[slot.field_id].append((slot, "belongs to another season"))
+    for new in to_create:
+        for blocker, reason in blockers[new.field_id]:
+            if blocker.start_time < new.end and new.start < blocker.end_time:
+                problems.append(
+                    f"{local_label(new.field_id, new.start, new.end)} overlaps an existing slot "
+                    f"({blocker.start_time.astimezone(tz):%H:%M}-{blocker.end_time.astimezone(tz):%H:%M}) "
+                    f"that {reason}"
+                )
+                break
 
     if problems:
         extra = len(problems) - MAX_REPORTED_PROBLEMS
@@ -217,12 +236,22 @@ def generate_time_slots(db: Session, season_id: uuid.UUID) -> SlotGenerationResu
             reported.append(f"...and {extra} more")
         raise SlotGenerationError(reported)
 
+    # Remove first, so a moved window never collides with its own old slots.
+    if stale_free:
+        db.execute(
+            delete(TimeSlot).where(TimeSlot.id.in_([s.id for s in stale_free])),
+            execution_options={"synchronize_session": False},
+        )
+    for slot, wanted in kept:
+        slot.slot_rule_id = wanted.rule_id
+        slot.division_id = wanted.division_id
     db.add_all(
         TimeSlot(
             organization_id=season.organization_id,
             season_id=season_id,
             field_id=s.field_id,
             division_id=s.division_id,
+            slot_rule_id=s.rule_id,
             start_time=s.start,
             end_time=s.end,
         )
@@ -230,5 +259,14 @@ def generate_time_slots(db: Session, season_id: uuid.UUID) -> SlotGenerationResu
     )
     db.flush()
     return SlotGenerationResult(
-        created=len(to_create), already_present=already_present, blacked_out=blacked_out, skipped=skipped
+        created=len(to_create),
+        already_present=len(kept),
+        removed=len(stale_free),
+        blacked_out=blacked_out,
+        stale_booked=[
+            f"{local_label(s.field_id, s.start_time, s.end_time)}: no game-time rule produces this slot anymore, "
+            "but it holds a game; move or cancel the game, then regenerate"
+            for s in stale_booked
+        ],
+        skipped=skipped,
     )

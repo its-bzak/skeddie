@@ -27,8 +27,12 @@ class ScheduleQuality:
     off_pace_games: int
     # Extra games a team plays on a day it already plays.
     same_day_doubles: int
-    # Pairs of consecutive days on which a team plays.
+    # Pairs of consecutive days on which a team plays, counted only in
+    # divisions that avoid back-to-back days.
     back_to_backs: int
+    # Games in fallback windows (e.g. weeknights), and the most for one team.
+    fallback_games: int
+    most_fallback_games_for_one_team: int
     # The solver proved no better schedule exists under the current rules.
     proven_optimal: bool
 
@@ -65,12 +69,19 @@ def schedule_quality(
     *,
     proven_optimal: bool,
 ) -> ScheduleQuality:
-    slot_start = {s.id: s.start for s in problem.slots}
+    slots = {s.id: s for s in problem.slots}
     dates_by_team: dict[uuid.UUID, list[date]] = defaultdict(list)
+    fallback_by_team: Counter = Counter()
+    fallback_games = 0
     for game in games:
-        day = problem.date_of(slot_start[assignment[game.index]])
+        slot = slots[assignment[game.index]]
+        day = problem.date_of(slot.start)
         dates_by_team[game.home_team_id].append(day)
         dates_by_team[game.away_team_id].append(day)
+        if slot.is_fallback:
+            fallback_games += 1
+            fallback_by_team[game.home_team_id] += 1
+            fallback_by_team[game.away_team_id] += 1
     for fixed in problem.fixed_games:
         day = problem.date_of(fixed.start)
         dates_by_team[fixed.home_team_id].append(day)
@@ -79,13 +90,27 @@ def schedule_quality(
     window = pacing_window(problem)
     checkpoints = pace_checkpoints(*window) if window else []
     off_pace = same_day = back_to_back = 0
-    for team_dates in dates_by_team.values():
+    for team_id, team_dates in dates_by_team.items():
         per_day = Counter(team_dates)
         same_day += sum(count - 1 for count in per_day.values() if count > 1)
-        back_to_back += sum(1 for day in per_day if day + timedelta(days=1) in per_day)
+        if avoids_back_to_back(problem, team_id):
+            back_to_back += sum(1 for day in per_day if day + timedelta(days=1) in per_day)
         for checkpoint in checkpoints:
             low, high = pace_band(len(team_dates), window[0], checkpoint, window[1])
             played = sum(1 for day in team_dates if day <= checkpoint)
             off_pace += max(0, low - played, played - high)
 
-    return ScheduleQuality(off_pace, same_day, back_to_back, proven_optimal)
+    return ScheduleQuality(
+        off_pace_games=off_pace,
+        same_day_doubles=same_day,
+        back_to_backs=back_to_back,
+        fallback_games=fallback_games,
+        most_fallback_games_for_one_team=max(fallback_by_team.values(), default=0),
+        proven_optimal=proven_optimal,
+    )
+
+
+def avoids_back_to_back(problem: Problem, team_id: uuid.UUID) -> bool:
+    """Whether the team's division wants games on consecutive days avoided."""
+    team = problem.teams.get(team_id)
+    return team is not None and not problem.divisions[team.division_id].allow_back_to_back_days

@@ -1,6 +1,9 @@
 """Who plays whom: one-on-one matchups for each division.
 
-For a division of n teams that each play g games:
+A division either sets meetings_per_opponent (m), so every pair meets m times
+and each team plays g = m x (n - 1) games, or sets games_per_team (g)
+directly for a partial round robin. For a division of n teams that each play
+g games:
 
 * every pair of teams meets g // (n - 1) times (full round robins), and
 * the remaining r = g % (n - 1) games per team come from a circulant pattern
@@ -15,8 +18,8 @@ Full round robins follow the circle method (n - 1 rounds for even n, n for odd
 n, where one team rests each round); the circulant extras take a few more
 rounds. The solver uses rounds to keep each game near its share of the season.
 
-Home/away is assigned by walking an Euler circuit of the matchup graph, which
-guarantees each team's home and away counts differ by at most one.
+Home/away is split per pair: when two teams meet twice, each hosts once (see
+orient_pairs). Each team's season home and away counts differ by at most one.
 """
 
 import uuid
@@ -153,6 +156,34 @@ def orient_balanced(pairs: list[tuple[uuid.UUID, uuid.UUID]]) -> list[tuple[uuid
     return [oriented[i] for i in range(len(pairs))]  # type: ignore[misc]
 
 
+def orient_pairs(pairs: list[tuple[uuid.UUID, uuid.UUID]]) -> list[tuple[uuid.UUID, uuid.UUID]]:
+    """Choose (home, away) for every meeting, in the order given (docs/MVP.md E14, AD2).
+
+    Each pair's meetings are split evenly between its two teams, so a pair
+    that meets twice has each team home once. A pair that meets an odd number
+    of times needs one extra home game; those extras are chosen by
+    orient_balanced, which keeps every team's season within one of even.
+    Within a pair the host alternates, starting with the team that hosts more.
+    """
+    meetings: dict[frozenset, list[int]] = defaultdict(list)
+    for index, pair in enumerate(pairs):
+        meetings[frozenset(pair)].append(index)
+
+    odd_pairs = [tuple(sorted(key, key=str)) for key, indexes in meetings.items() if len(indexes) % 2]
+    extra_host = {
+        frozenset(pair): home for pair, (home, _) in zip(odd_pairs, orient_balanced(odd_pairs), strict=True)
+    }
+
+    oriented: list[tuple[uuid.UUID, uuid.UUID] | None] = [None] * len(pairs)
+    for key, indexes in meetings.items():
+        first, second = sorted(key, key=str)
+        if extra_host.get(key) == second:
+            first, second = second, first
+        for meeting, index in enumerate(indexes):
+            oriented[index] = (first, second) if meeting % 2 == 0 else (second, first)
+    return oriented  # type: ignore[return-value]
+
+
 def division_games(
     division: DivisionInfo,
     fixed_games: list[FixedGame],
@@ -163,18 +194,23 @@ def division_games(
     Raises MatchupError if the division cannot be scheduled as configured or
     its Published games do not fit the matchup plan.
     """
-    if division.games_per_team is None:
-        raise MatchupError("has no games_per_team set")
+    games_per_team = division.planned_games_per_team
+    if games_per_team is None:
+        raise MatchupError("has no game count set: choose meetings per opponent or games per team")
 
-    pairs = pairings(sorted(division.team_ids, key=str), division.games_per_team)
+    pairs = pairings(sorted(division.team_ids, key=str), games_per_team)
     rounds = assign_rounds(pairs)
     total_rounds = max(rounds) + 1
-    planned = list(zip(pairs, rounds, strict=True))
+    planned = list(zip(orient_pairs(pairs), rounds, strict=True))
 
-    # Each Published game uses up the earliest planned meeting of its two teams.
+    # Each Published game uses up a planned meeting of its two teams: one with
+    # the same host if there is one, so the home/away split is kept.
     for game in fixed_games:
-        key = frozenset((game.home_team_id, game.away_team_id))
-        match = next((i for i, (pair, _) in enumerate(planned) if frozenset(pair) == key), None)
+        same_host = (game.home_team_id, game.away_team_id)
+        key = frozenset(same_host)
+        match = next((i for i, (pair, _) in enumerate(planned) if pair == same_host), None)
+        if match is None:
+            match = next((i for i, (pair, _) in enumerate(planned) if frozenset(pair) == key), None)
         if match is None:
             raise MatchupError(
                 "has Published games that do not fit its matchup plan (an extra meeting between two "
@@ -182,8 +218,7 @@ def division_games(
             )
         del planned[match]
 
-    oriented = orient_balanced([pair for pair, _ in planned])
     return [
         Game(start_index + i, division.id, home, away, round_number, total_rounds)
-        for i, ((home, away), (_, round_number)) in enumerate(zip(oriented, planned, strict=True))
+        for i, ((home, away), round_number) in enumerate(planned)
     ]
