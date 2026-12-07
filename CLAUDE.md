@@ -44,11 +44,62 @@ The first customer's league is the benchmark. **Every value below is an organiza
 
 ## Status
 
-The project is restarting from a skeleton and will be rebuilt in small vertical slices.
+The project is being rebuilt in small vertical slices.
+
+| Slice | What it adds | Status |
+| --- | --- | --- |
+| 1. Engine core | League file → valid schedule on the command line; hard rules only | Done |
+| 2. Blackouts and unavailability | Holidays, school breaks, one-off dates, gym- or court-specific days | Next (proposed) |
+| 3. Soft goals | Weekends first, a weeknight allowance spread fairly, no doubleheaders, even pacing, a quality report | Proposed |
+| 4. Coaches | Coaches shared across teams | Proposed |
+| 5. Persistence | Postgres; timezones converted to UTC | Proposed |
+| 6. Admin UI | Next.js | Proposed |
 
 The first version is archived on the branch `archive/v1` (tag `v1-archive`):
 - **Read one file:** `git show v1-archive:<path>`.
 - **List files:** `git ls-tree -r --name-only v1-archive`.
+
+## Commands
+
+The engine lives in `apps/solver`, using Python 3.14. Run these from that folder:
+
+```powershell
+python -m venv venv; .\venv\Scripts\python.exe -m pip install -r requirements.txt   # once
+.\venv\Scripts\python.exe -m engine examples\sample_league.json      # schedule a league file
+.\venv\Scripts\python.exe -m pytest                                  # all tests (about 5 s)
+.\venv\Scripts\python.exe -m pytest tests\test_solver.py -v          # one file
+.\venv\Scripts\python.exe -m pytest -k weekly_cap                    # tests whose name matches
+.\venv\Scripts\ruff.exe check .                                      # lint (correctness rules, 120 columns)
+```
+
+**CLI exit codes:**
+- 0: scheduled;
+- 1: the league can't be scheduled as configured, with the reasons printed;
+- 2: the league file is missing or invalid.
+
+CI (`.github/workflows/ci.yml`) runs ruff and pytest on every push to `main` and on every pull request.
+
+## Engine architecture (`apps/solver/engine/`)
+
+The pipeline is in `schedule.py`:
+
+league file (`config.py`) → games (`matchups.py`) → slots (`slots.py`) → `precheck.py` → `solver.py` → `validate.py`
+
+- **Every rule is a setting.**
+  - `config.py` defines the league file with Pydantic models. `extra="forbid"` rejects unknown keys, so an unsupported setting fails loudly.
+  - The organization's `rules` are defaults, and a division's `rules` override them. An override of `null` removes the default, for example the weekly cap.
+  - Always read rules through `League.effective_rules(division)`.
+  - A new rule needs its key in `OrganizationRules` and `DivisionRules`, its enforcement in `solver.py`, an independent check in `validate.py`, and a precheck message where one is possible.
+- **Teams** are named uniquely only within a division, so code keys a team as `(division, team)`.
+- **Time:**
+  - It's local wall-clock time: plain `datetime`s with no timezone, in half-open `[start, end)` intervals.
+  - Weeks run Monday to Sunday (`slots.week_of`).
+- **Solver:**
+  - Slots with the same start and end are merged into time blocks, with a capacity equal to the court count, and courts are handed out after solving.
+  - There's no objective yet, so the first valid schedule is returned.
+  - Presolve is off because it only slowed this feasibility model (about 13 s with it, about 4 s without). Re-measure when soft goals add an objective.
+- **Validation:** `validate.py` shares no logic with the solver or `matchups.py`. If the output fails it, `schedule_league` raises `ScheduleIntegrityError`, which means an engine bug, never a user error.
+- **Tests:** `tests/leagues.py` builds a small league as a dict, so tests change one setting at a time. Only one test runs the full sample, in about 3 s.
 
 ## Lessons from v1
 
@@ -83,14 +134,11 @@ The docs also sprawled into several overlapping files. This time, add infrastruc
 
   Add each piece only when a slice needs it.
 - **Keep the engine pure.** It takes plain data in and returns a schedule, and the database and HTTP layers stay outside it.
-- **Proposed first slice (not yet agreed):** generate the matchups and solve a schedule for one division on in-memory data:
-  - teams, courts and available times go in;
-  - out comes a schedule that meets the hard rules above;
-  - it's covered by tests.
-- **Keep this file current.** When a slice lands, add its commands (run, test, lint) and any architecture that spans files. There are no commands yet.
+- **Keep this file current.** When a slice lands, update the slice table, the commands and any architecture that spans files.
 
 ## Conventions
 
+- **Plan before implementing.** Agree on a plan before writing code. Read and understand the code you'll change, and state the trade-offs of a choice before making it.
 - **Development environment:** Windows with PowerShell. Give commands in PowerShell syntax.
 - **Branches:** never push directly to `main`, and never commit to it.
   - Every feature, fix or other change gets its own branch off `main`, named after its type: `feat/…`, `fix/…`, `chore/…`, `docs/…`.
