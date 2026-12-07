@@ -101,6 +101,8 @@ VALUES ('<organization id>', 'organization', '2027-05-31', 'Memorial Day');
 
 Settings stored as database rows are re-read at the start of every run. Change the row, then start a new run; editing a row never reschedules on its own. A new run replaces the Draft games and keeps the Published ones.
 
+The web app's **Setup** screen edits the division rules, the game times (`slot_rules`) and whole-day organization days off. **Build schedule** regenerates the slots before every run. The other rows below are still edited in pgAdmin.
+
 | What | Where |
 | --- | --- |
 | How often teams meet | `divisions.meetings_per_opponent` or `divisions.games_per_team` (one, not both) |

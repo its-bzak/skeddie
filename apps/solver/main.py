@@ -5,7 +5,7 @@ from fastapi import FastAPI
 from sqlalchemy import text
 
 from database import SessionLocal, engine
-from routers import scheduling
+from routers import account, scheduling, setup
 from services.runs import fail_interrupted_runs
 
 log = logging.getLogger(__name__)
@@ -23,6 +23,8 @@ async def lifespan(app: FastAPI):
 
 
 app = FastAPI(title="Skeddie Solver API", lifespan=lifespan)
+app.include_router(account.router)
+app.include_router(setup.router)
 app.include_router(scheduling.router)
 
 

@@ -170,6 +170,15 @@ def current_user(
     return CurrentUser(user_id)
 
 
+def signed_in_db(user: CurrentUser = Depends(current_user), db: Session = Depends(get_db)):
+    """The request's session, limited by row-level security to what the signed-in user may see."""
+    scope_session(db, user.id)
+    try:
+        yield db
+    finally:
+        unscope_session(db)
+
+
 def org_admin_db(
     org_id: uuid.UUID,
     user: CurrentUser = Depends(current_user),

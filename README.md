@@ -22,14 +22,18 @@ Skeddie replaces hours-long spreadsheet meetings with a constraint-programming o
 ```text
 skeddie/
 ├── apps/
-│   ├── web/                     # Next.js frontend (scaffold only so far)
+│   ├── web/                     # Next.js admin app: sign-in, setup, build, day sheets (see apps/web/README.md)
+│   │   ├── app/                 # Pages, server actions and the run-progress route
+│   │   ├── components/          # Shared UI pieces and styles
+│   │   └── lib/                 # API client, session, dev sign-in, and tested pure helpers
 │   └── solver/                  # Python FastAPI + Google OR-Tools scheduling service
 │       ├── main.py              # FastAPI app, /health, startup recovery of interrupted runs
 │       ├── auth.py              # Sign-in: token verification and the organization-admin gate
 │       ├── database.py          # Engine, sessions, and the row-level-security scope for each request
 │       ├── models.py            # ORM mapping of every table
 │       ├── seed.py              # Demo data: three organizations, incl. the target league (Riverside)
-│       ├── routers/             # HTTP routes (scheduling.py) and the background run worker
+│       ├── routers/             # HTTP routes: account.py (/me), setup.py (scheduler options),
+│       │                        #   scheduling.py (slots, runs, games) and the background run worker
 │       ├── services/            # The scheduling engine (see below)
 │       ├── scripts/dev_auth.py  # Dev signing key and tokens for local sign-in
 │       └── tests/               # Pytest suite; builds its own throwaway database
@@ -37,7 +41,8 @@ skeddie/
 │   └── db/
 │       ├── migrations/          # Versioned SQL, the source of truth for the schema
 │       └── README.md            # Migration workflow, database guarantees, scheduler settings
-├── .github/workflows/ci.yml     # Lint, migrations and tests on every push and pull request
+├── docs/MVP.md                  # What the MVP must do, the architecture decisions, and the delivery plan
+├── .github/workflows/ci.yml     # Lint, migrations and tests (API and web) on every push and pull request
 ├── docker-compose.yml           # Local Postgres, plus a solver service whose Dockerfile is still empty
 └── README.md
 ```
@@ -87,6 +92,7 @@ CI runs the same lint, migrations and tests.
 | `test_row_security.py` | Row-level security limits each admin to their own organizations; nothing is visible without a signed-in user; every table has a policy |
 | `test_auth.py` | Missing, malformed, expired or wrongly signed tokens get 401; strangers and non-admins get 403; a first sign-in links the account; routes return 503 until auth is configured |
 | `test_api.py` | The full API flow, 409 conflicts, cross-organization access refused, readable error details |
+| `test_setup_api.py` | `/me`, the setup read, division rules, game times, days off, other organizations refused, and every route requiring sign-in |
 | `test_runs.py` | One active run per season, failures recorded on the run, recovery after a restart, the real background worker |
 | `test_scheduler.py` | Solver rules, fallback game times, back-to-back choices, pacing, round windows, the quality report, and the seed and target leagues end to end |
 | `test_slot_carver.py` | Slot generation across clock changes, blackouts, re-runs, conflicts, and syncing when rules change |
@@ -115,7 +121,20 @@ The provider's access tokens must include `email` and `email_verified`. The firs
 
 The dev key lives in the gitignored `apps/solver/.dev-auth/` folder. Only a server pointed at it accepts its tokens.
 
-### Trying it in the browser
+### Running the web app
+
+With the API running as above (dev `AUTH_*` lines in `.env`), start the admin app from `apps/web`:
+
+```powershell
+Copy-Item .env.example .env.local   # once; the defaults match the dev sign-in
+npm install                         # once
+npm run dev                         # http://localhost:3000
+npm test; npm run lint; npm run build   # what CI runs
+```
+
+Sign in as `riley@riversideyouth.example.com`, open **Spring 2027**, adjust the options on **Setup**, then **Build schedule** on **Schedule**. See [apps/web/README.md](apps/web/README.md).
+
+### Trying the API in the browser
 
 1. Open http://127.0.0.1:8000/docs, click **Authorize**, and paste the token.
 2. Look up the ids in pgAdmin:

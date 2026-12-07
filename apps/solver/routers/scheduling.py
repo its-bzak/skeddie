@@ -32,7 +32,8 @@ from sqlalchemy.orm import Session, aliased
 
 from auth import CurrentUser, current_user, org_admin_db
 from database import SessionLocal, get_db, scope_session
-from models import Coach, Division, Event, Field, Official, ScheduleRun, Season, Team, TimeSlot, User
+from models import Coach, Division, Event, Field, Official, ScheduleRun, Team, TimeSlot, User
+from routers.common import season_in_org
 from services.runs import RunAlreadyActive, create_run, default_time_limit_seconds, execute_run
 from services.slot_carver import SlotGenerationError, generate_time_slots
 
@@ -123,13 +124,6 @@ class PublishOut(BaseModel):
 # ---------------------------------------------------------------------------
 # Helpers
 # ---------------------------------------------------------------------------
-
-
-def _season_in_org(db: Session, org_id: uuid.UUID, season_id: uuid.UUID) -> Season:
-    season = db.get(Season, season_id)
-    if season is None or season.organization_id != org_id:
-        raise HTTPException(status.HTTP_404_NOT_FOUND, "Season not found")
-    return season
 
 
 def _event_in_org(db: Session, org_id: uuid.UUID, event_id: uuid.UUID) -> Event:
@@ -244,7 +238,7 @@ def get_run_submitter() -> RunSubmitter:
 
 @router.post("/seasons/{season_id}/slots/generate", response_model=SlotGenerationOut)
 def generate_slots(org_id: uuid.UUID, season_id: uuid.UUID, db: Session = Depends(get_db)):
-    _season_in_org(db, org_id, season_id)
+    season_in_org(db, org_id, season_id)
     try:
         result = generate_time_slots(db, season_id)
     except SlotGenerationError as exc:
@@ -278,7 +272,7 @@ def start_schedule_run(
     submit: RunSubmitter = Depends(get_run_submitter),
 ):
     """Start replacing the season's Draft games with a new schedule. Published games are kept."""
-    season = _season_in_org(db, org_id, season_id)
+    season = season_in_org(db, org_id, season_id)
     body = body or ScheduleRunRequest()
     time_limit = body.time_limit_seconds or default_time_limit_seconds(db, season.id)
     try:
@@ -306,7 +300,7 @@ def get_schedule_run(org_id: uuid.UUID, run_id: uuid.UUID, db: Session = Depends
 @router.get("/seasons/{season_id}/schedule-runs", response_model=list[ScheduleRunOut])
 def list_schedule_runs(org_id: uuid.UUID, season_id: uuid.UUID, db: Session = Depends(get_db)):
     """The season's 20 most recent runs, newest first."""
-    _season_in_org(db, org_id, season_id)
+    season_in_org(db, org_id, season_id)
     runs = db.scalars(
         select(ScheduleRun)
         .where(ScheduleRun.season_id == season_id)
@@ -318,7 +312,7 @@ def list_schedule_runs(org_id: uuid.UUID, season_id: uuid.UUID, db: Session = De
 
 @router.get("/seasons/{season_id}/events", response_model=list[EventOut])
 def list_events(org_id: uuid.UUID, season_id: uuid.UUID, db: Session = Depends(get_db)):
-    _season_in_org(db, org_id, season_id)
+    season_in_org(db, org_id, season_id)
     return _load_events(db, Event.season_id == season_id)
 
 
@@ -358,7 +352,7 @@ def change_event(org_id: uuid.UUID, event_id: uuid.UUID, body: EventPatch, db: S
 @router.post("/seasons/{season_id}/publish", response_model=PublishOut)
 def publish_schedule(org_id: uuid.UUID, season_id: uuid.UUID, db: Session = Depends(get_db)):
     """Publish every scheduled Draft game in the season."""
-    _season_in_org(db, org_id, season_id)
+    season_in_org(db, org_id, season_id)
     scheduled = select(TimeSlot.event_id).where(TimeSlot.event_id.is_not(None))
     result = db.execute(
         update(Event)
