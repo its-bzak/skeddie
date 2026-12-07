@@ -92,6 +92,9 @@ The docs also sprawled into several overlapping files. This time, add infrastruc
 ## Conventions
 
 - **Development environment:** Windows with PowerShell. Give commands in PowerShell syntax.
+- **Branches:** never push directly to `main`, and never commit to it.
+  - Every feature, fix or other change gets its own branch off `main`, named after its type: `feat/…`, `fix/…`, `chore/…`, `docs/…`.
+  - Work reaches `main` only through a pull request.
 - **Commits:** Conventional Commits (`feat`, `fix`, `refactor`, `test`, `docs`, `chore`, …), in the imperative mood, one logical change each.
   - Never commit, push or deploy unless asked.
   - Never commit `.env` or other secrets.
