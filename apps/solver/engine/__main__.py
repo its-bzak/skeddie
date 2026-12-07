@@ -1,0 +1,78 @@
+"""Command line: schedule a league file and print the result.
+
+    python -m engine examples/sample_league.json [--time-limit 60]
+
+Exit codes: 0 scheduled, 1 the league cannot be scheduled as configured,
+2 the league file is missing or invalid.
+"""
+
+import argparse
+import json
+import sys
+from itertools import groupby
+
+from pydantic import ValidationError
+
+from engine.config import League, load_league
+from engine.schedule import DEFAULT_TIME_LIMIT_SECONDS, ScheduleOutcome, schedule_league
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(prog="python -m engine", description="Build a schedule from a league file.")
+    parser.add_argument("league_file", help="path to the league JSON file")
+    parser.add_argument(
+        "--time-limit", type=float, default=DEFAULT_TIME_LIMIT_SECONDS,
+        help=f"most seconds the solver may take (default {DEFAULT_TIME_LIMIT_SECONDS})",
+    )
+    args = parser.parse_args(argv)
+
+    try:
+        league = load_league(args.league_file)
+    except OSError as exc:
+        print(f"Could not read {args.league_file}: {exc.strerror or exc}", file=sys.stderr)
+        return 2
+    except json.JSONDecodeError as exc:
+        print(f"{args.league_file} is not valid JSON: {exc}", file=sys.stderr)
+        return 2
+    except ValidationError as exc:
+        print(f"{args.league_file} has problems:", file=sys.stderr)
+        for error in exc.errors():
+            where = " > ".join(str(part) for part in error["loc"]) or "(top level)"
+            print(f"  - {where}: {error['msg'].removeprefix('Value error, ')}", file=sys.stderr)
+        return 2
+
+    outcome = schedule_league(league, time_limit_seconds=args.time_limit)
+    if not outcome.ok:
+        print(f"Could not schedule {league.season.name}:", file=sys.stderr)
+        for issue in outcome.issues:
+            print(f"  - {issue}", file=sys.stderr)
+        return 1
+
+    print(format_schedule(league, outcome))
+    return 0
+
+
+def format_schedule(league: League, outcome: ScheduleOutcome) -> str:
+    divisions = league.season.divisions
+    lines = [
+        f"{league.organization.name}: {league.season.name}",
+        f"{len(outcome.games)} games for {sum(len(d.teams) for d in divisions)} teams in {len(divisions)} "
+        f"divisions, found in {outcome.solve_seconds:.1f} s. Home team first.",
+    ]
+    placed = sorted(
+        ((outcome.assignment[game.index], game) for game in outcome.games),
+        key=lambda item: (item[0].start, item[0].gym, item[0].court),
+    )
+    for day, day_games in groupby(placed, key=lambda item: item[0].start.date()):
+        lines.append("")
+        lines.append(f"{day:%a %Y-%m-%d}")
+        for slot, game in day_games:
+            lines.append(
+                f"  {slot.start:%H:%M}-{slot.end:%H:%M}  {slot.gym}, {slot.court}  "
+                f"[{game.division}]  {game.home} vs {game.away}"
+            )
+    return "\n".join(lines)
+
+
+if __name__ == "__main__":
+    sys.exit(main())
