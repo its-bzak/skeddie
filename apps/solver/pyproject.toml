@@ -1,0 +1,13 @@
+# Tool configuration only; the solver is run from this folder, not installed as a package.
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["."]
+addopts = "-ra"
+
+[tool.ruff]
+line-length = 120
+
+[tool.ruff.lint]
+# Correctness checks only (pyflakes, core pycodestyle errors, bugbear), no style rewrites.
+select = ["E4", "E7", "E9", "E501", "F", "B"]

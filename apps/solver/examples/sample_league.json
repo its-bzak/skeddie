@@ -1,0 +1,36 @@
+{
+  "organization": {
+    "name": "Sample Youth Basketball",
+    "rules": {
+      "meetings_per_opponent": 2,
+      "max_games_per_week": 2
+    },
+    "gyms": [
+      { "name": "Central Gym", "courts": ["Court 1", "Court 2"] }
+    ]
+  },
+  "season": {
+    "name": "Winter 2026-27",
+    "start_date": "2026-11-28",
+    "end_date": "2027-03-07",
+    "game_windows": [
+      {
+        "days": ["Sat", "Sun"],
+        "start": "09:00",
+        "end": "17:00",
+        "game_length_minutes": 60,
+        "gym": "Central Gym"
+      }
+    ],
+    "divisions": [
+      {
+        "name": "U10",
+        "teams": ["Hawks", "Eagles", "Falcons", "Owls", "Ravens", "Herons", "Kestrels", "Ospreys"]
+      },
+      {
+        "name": "U12",
+        "teams": ["Lions", "Tigers", "Bears", "Wolves", "Foxes", "Panthers", "Cougars", "Lynx", "Bobcats", "Jaguars"]
+      }
+    ]
+  }
+}
