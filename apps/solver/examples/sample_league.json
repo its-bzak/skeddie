@@ -22,6 +22,12 @@
         "gym": "Central Gym"
       }
     ],
+    "blackouts": [
+      { "name": "Winter break", "start_date": "2026-12-24", "end_date": "2027-01-03" },
+      { "name": "Presidents' Day weekend", "start_date": "2027-02-13", "end_date": "2027-02-15" },
+      { "name": "School concert", "start_date": "2027-01-30", "start": "12:00", "end": "17:00", "gym": "Central Gym" },
+      { "name": "Wrestling meet", "start_date": "2027-02-06", "gym": "Central Gym", "courts": ["Court 2"] }
+    ],
     "divisions": [
       {
         "name": "U10",
