@@ -50,8 +50,8 @@ The project is being rebuilt in small vertical slices.
 | --- | --- | --- |
 | 1. Engine core | League file → valid schedule on the command line; hard rules only | Done |
 | 2. Blackouts and unavailability | Holidays, school breaks, one-off dates, gym- or court-specific days | Done |
-| 3. Soft goals | Weekends first, a weeknight allowance spread fairly, no doubleheaders, even pacing, a quality report | Next (proposed) |
-| 4. Coaches | Coaches shared across teams; team and division unavailability | Proposed |
+| 3. Soft goals | Weekends first, a weeknight allowance spread fairly, no doubleheaders, even pacing, a quality report | Done |
+| 4. Coaches | Coaches shared across teams; team and division unavailability | Next (proposed) |
 | 5. Persistence | Postgres; timezones converted to UTC | Proposed |
 | 6. Admin UI | Next.js | Proposed |
 
@@ -66,8 +66,9 @@ The engine lives in `apps/solver`, using Python 3.14. It isn't an installed pack
 ```powershell
 python -m venv venv; .\venv\Scripts\python.exe -m pip install -r requirements.txt   # once
 .\venv\Scripts\python.exe -m engine examples\sample_league.json      # schedule a league file
-.\venv\Scripts\python.exe -m engine examples\sample_league.json --time-limit 120   # solver limit in seconds (default 60)
-.\venv\Scripts\python.exe -m pytest                                  # all tests (about 3 s)
+.\venv\Scripts\python.exe -m engine examples\sample_league.json --time-limit 120   # limit in seconds (default 60; 300 from 200 games)
+.\venv\Scripts\python.exe -m engine examples\benchmark_league.json   # the 410-game benchmark (5 minutes)
+.\venv\Scripts\python.exe -m pytest                                  # all tests (about 2 s)
 .\venv\Scripts\python.exe -m pytest tests\test_solver.py -v          # one file
 .\venv\Scripts\python.exe -m pytest -k weekly_cap                    # tests whose name matches
 .\venv\Scripts\ruff.exe check .                                      # lint (correctness rules, 120 columns)
@@ -75,7 +76,7 @@ python -m venv venv; .\venv\Scripts\python.exe -m pip install -r requirements.tx
 
 **CLI exit codes:**
 - 0: scheduled;
-- 1: the league can't be scheduled as configured, with the reasons printed. This includes the solver running out of time;
+- 1: the league can't be scheduled as configured, with the reasons printed. This includes running out of time before any schedule is found; a schedule found by the time limit exits 0 and is reported as not proven best;
 - 2: the league file is missing or invalid.
 
 The schedule goes to stdout; reasons and errors go to stderr.
@@ -86,7 +87,7 @@ CI (`.github/workflows/ci.yml`) runs ruff and pytest on every push to `main` and
 
 The pipeline is in `schedule.py`:
 
-league file (`config.py`) → games (`matchups.py`) → slots (`slots.py`) → `precheck.py` → `solver.py` → `validate.py`
+league file (`config.py`) → games (`matchups.py`) → slots (`slots.py`) → `precheck.py` → `solver.py` → `validate.py` → `quality.py`
 
 - **Every rule is a setting.**
   - `config.py` defines the league file with Pydantic models. `extra="forbid"` rejects unknown keys, so an unsupported setting fails loudly.
@@ -94,22 +95,49 @@ league file (`config.py`) → games (`matchups.py`) → slots (`slots.py`) → `
   - Always read rules through `League.effective_rules(division)`.
   - A new rule needs:
     - its key in `OrganizationRules`, `DivisionRules` and `EffectiveRules` (all three reject unknown keys, so leaving it out of `EffectiveRules` makes `effective_rules()` raise);
-    - its value passed from `schedule_league` into `solve()`, which gets plain values such as `weekly_caps`, not the `League`;
+    - nothing extra to pass it on: `solve()` already receives each division's `EffectiveRules` (plain values, not the `League`);
     - its enforcement in `solver.py`, an independent check in `validate.py`, and a precheck message where one is possible;
     - a row in the README's table of league-file fields.
+  - A new soft goal needs:
+    - an objective term in `solver.py`, in the right tier, with `Weights` updated so the tiers still dominate;
+    - a measure in `quality.py` and a line in the command line's report;
+    - a test on a small league that forces the trade-off.
 - **Teams** are named uniquely only within a division, so code keys a team as `(division, team)`.
-- **Games:** every `Game` has a `round` from the circle method, and each team plays at most once per round. Nothing uses it yet; it's meant for pacing.
+- **Games:** every `Game` has a `round` from the circle method, and each team plays at most once per round. The solver's round windows use it.
 - **Time:**
   - It's local wall-clock time: plain `datetime`s with no timezone, in half-open `[start, end)` intervals.
   - Weeks run Monday to Sunday (`slots.week_of`).
+  - A weeknight is Monday to Friday (`slots.is_weeknight`).
 - **Blackouts** (`season.blackouts`) are applied in `slots.py`: `generate_slots` drops every slot a blackout touches, so the solver never sees blocked times. Unavailability for one team or division can't work this way, because divisions share slots; it will need a solver constraint.
 - **Solver:**
   - Slots with the same start and end are merged into time blocks, with a capacity equal to the court count, and courts are handed out after solving.
   - A team can't be in two overlapping games: for each distinct start time, the solver allows at most one of the team's games in the blocks covering that moment. This is exact for any mix of game lengths.
-  - There's no objective yet, so the first valid schedule is returned.
-  - Presolve is off because it only slowed this feasibility model (about 13 s with it, about 4 s without). Re-measure when soft goals add an objective.
+  - **The objective** has three tiers, heaviest first:
+    1. doubleheaders;
+    2. weeknight games, games over a division's weekly allowance, and each division's most weeknight games for one team;
+    3. off-pace games.
+
+    `Weights.for_checkpoints` makes one unit of a tier cost more than moving a single game can save in all lower tiers together, so one weighted solve keeps the order.
+  - **Pacing** is defined once in `quality.py` (`pace_weeks`, `pace_band`) and imported by the solver, so the objective and the report can't disagree. Pace weeks are the weeks with a weekend slot, so a week left with only weeknights doesn't pull games onto weeknights.
+  - **Round windows** come first. Each game may only use the weeks of its round's share of the pace weeks, with no slack.
+    - If that model has no schedule, the full model runs for the rest of the time.
+    - If it finishes early without a perfect score, the full model continues from its schedule, using it as a hint, to improve it and prove it best.
+    - A windowed schedule counts as proven best only with a score of 0.
+  - **Settings, measured on the benchmark:**
+    - presolve off;
+    - 8 workers;
+    - no round-window slack;
+    - a default time limit of 60 s, or 300 s from 200 games. The limit includes model building.
+
+    The commit `perf(engine): search round windows first` has the numbers. Measure again on the benchmark before changing any of them.
+  - **Benchmark at the default 5 minutes:**
+    - no doubleheaders;
+    - the minimum of 20 weeknight games, with at most 1–2 for one team (it varies by run) and none over the allowance;
+    - no off-pace games.
+
+    It is never proven best in that time.
 - **Validation:** `validate.py` shares no logic with the solver, `matchups.py` or the blackout filter in `slots.py`. It also checks that every game is inside a game window and outside every blackout. If the output fails it, `schedule_league` raises `ScheduleIntegrityError`, which means an engine bug, never a user error.
-- **Tests:** `tests/leagues.py` builds a small league as a dict, so tests change one setting at a time. Only one test runs the full sample, in about 2 s.
+- **Tests:** `tests/leagues.py` builds a small league as a dict, so tests change one setting at a time. Only one test runs the full sample, in about 0.5 s. The benchmark isn't part of the test suite; run it from the command line.
 
 ## Lessons from v1
 

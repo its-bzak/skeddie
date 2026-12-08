@@ -11,16 +11,17 @@ The scheduling engine runs from the command line on a league file. From `apps/so
 ```powershell
 python -m venv venv; .\venv\Scripts\python.exe -m pip install -r requirements.txt   # once
 .\venv\Scripts\python.exe -m engine examples\sample_league.json
+.\venv\Scripts\python.exe -m engine examples\benchmark_league.json   # 410 games; takes 5 minutes
 .\venv\Scripts\python.exe -m pytest
 ```
 
-It prints every game by date, with the home team first.
+It prints a short quality report, then every game by date, with the home team first.
 
 The example league, [`apps/solver/examples/sample_league.json`](apps/solver/examples/sample_league.json), has two divisions of 8 and 10 teams. Every pair of teams meets twice, at one gym with two courts, on weekends from Nov 28 to Mar 7. It skips a winter break and a holiday weekend, an afternoon concert in the gym, and a wrestling meet on one court. Its fields:
 
 | Field | Meaning |
 | --- | --- |
-| `organization.rules` | Defaults for every division. `meetings_per_opponent` is how many times each pair of teams meets; with 2, each team is home once. `max_games_per_week` is the most games a team may play in one Monday–Sunday week; leave it out for no cap. |
+| `organization.rules` | Defaults for every division. `meetings_per_opponent` is how many times each pair of teams meets; with 2, each team is home once. `max_games_per_week` is the most games a team may play in one Monday–Sunday week; leave it out for no cap. `weeknight_games_per_week` is the most weeknight (Monday–Friday) games a division should have in one week; more are scheduled only when there's no other way. Leave it out for no allowance. |
 | `organization.gyms` | Each gym and the names of its courts. |
 | `season.start_date`, `season.end_date` | The first and last day games may be played. |
 | `season.game_windows` | When games can be played. Each window gives the `days` (`"Mon"` … `"Sun"`), the `start` and `end` time, the `game_length_minutes`, the `gym`, and optionally which `courts` (all of them if left out). |
@@ -29,13 +30,26 @@ The example league, [`apps/solver/examples/sample_league.json`](apps/solver/exam
 
 Unknown fields are rejected rather than ignored, so a setting the engine doesn't support yet fails with a clear message.
 
+### How a schedule is chosen
+
+Every schedule keeps every rule above. Among those, Skeddie looks for the best one, in this order:
+1. No team plays twice on one day.
+2. As few weeknight (Monday–Friday) games as possible, within each division's weekly allowance and spread fairly across teams. Weeknights are used only when weekend times run out.
+3. Each team's games are spread evenly over the weeks that have weekend games.
+
+The quality report shows how close the schedule came:
+- **Doubleheaders:** extra games a team plays on a day it already plays.
+- **Weeknight games:** in total and the most for one team, plus any over a division's weekly allowance.
+- **Off-pace games:** how far teams run ahead of or behind an even pace, added up week by week.
+- **Proven best:** whether the solver proved that no better schedule exists. A large league may not get that proof in time. Then the report says the time limit ran out, and the schedule is the best one found.
+
+Without `--time-limit`, leagues under 200 games get 60 seconds and larger ones 5 minutes. A league stops early once its schedule is proven best.
+
 Not handled yet:
 - coaches;
-- days when only one team or division can't play;
-- preferring weekends over weeknights;
-- spreading games evenly.
+- days when only one team or division can't play.
 
-So a schedule is valid, but games may bunch up. See [CLAUDE.md](CLAUDE.md) for the plan.
+See [CLAUDE.md](CLAUDE.md) for the plan.
 
 ## Status
 

@@ -2,7 +2,7 @@
 
 import dataclasses
 import re
-from datetime import timedelta
+from datetime import datetime, timedelta
 
 import pytest
 
@@ -179,8 +179,7 @@ def test_a_game_after_the_window_closes_is_caught(solved):
 
 def test_a_game_on_a_day_without_a_window_is_caught(solved):
     league, outcome = solved
-    start = outcome.assignment[outcome.games[0].index].start
-    monday = start + timedelta(days=7 - start.weekday())
+    monday = datetime(2026, 11, 30, 9)  # inside the season, so only the window check can object
     game, slot, assignment = move_first_game(outcome, start=monday, end=monday + timedelta(hours=1))
     assert outside_windows(game, slot) in check(league, outcome.games, assignment)
 

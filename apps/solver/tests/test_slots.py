@@ -1,7 +1,7 @@
 from datetime import date, datetime
 
 from engine.config import League
-from engine.slots import blocking_blackout, generate_slots, week_of, window_slots
+from engine.slots import Slot, blocking_blackout, generate_slots, is_weeknight, week_of, window_slots
 from tests.leagues import small_league, small_league_data
 
 
@@ -117,3 +117,12 @@ def test_window_slots_ignore_blackouts():
     assert len(window_slots(league)) == 48
     blocked = [s for s in window_slots(league) if blocking_blackout(league, s)]
     assert len(blocked) == 6 and {blocking_blackout(league, s).name for s in blocked} == {"Blackout 1"}
+
+
+def test_weeknights_are_monday_to_friday():
+    def on(day: str) -> Slot:
+        start = datetime.fromisoformat(f"{day}T18:00")
+        return Slot(0, "Main Gym", "Court 1", start, start)
+
+    # 2026-11-23 is a Monday.
+    assert [is_weeknight(on(f"2026-11-{d}")) for d in range(23, 30)] == [True] * 5 + [False] * 2

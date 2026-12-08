@@ -1,9 +1,12 @@
+import time
 from collections import Counter
 from datetime import date
 
 from engine.config import League, load_league
-from engine.schedule import schedule_league
-from engine.slots import week_of
+from engine.quality import pace_weeks
+from engine.schedule import build_games, default_time_limit, schedule_league
+from engine.slots import generate_slots, week_of
+from engine.solver import _solve_model, round_windows
 from engine.validate import validate_schedule
 from tests.leagues import SAMPLE_LEAGUE, small_league, small_league_data
 
@@ -106,6 +109,7 @@ def test_the_sample_league_is_scheduled_end_to_end():
     assert outcome.ok, outcome.issues
     assert len(outcome.games) == 146  # 8 teams: 56 games, 10 teams: 90 games
     assert validate_schedule(league, outcome.games, outcome.assignment) == []
+    assert outcome.quality.doubleheaders == 0
 
 
 def test_a_league_with_blackouts_is_scheduled_around_them():
@@ -156,3 +160,110 @@ def test_a_precheck_failure_without_blackouts_does_not_mention_them():
 
     assert outcome.status == "precheck_failed"
     assert not any("Blackouts" in i for i in outcome.issues)
+
+
+def scheduled(data: dict):
+    outcome = schedule_league(League.model_validate(data))
+    assert outcome.ok, outcome.issues
+    assert outcome.quality is not None and outcome.quality.proven_best
+    return outcome
+
+
+def weeknight_window(start: str = "18:00", end: str = "21:00", courts: list[str] | None = None) -> dict:
+    window = {"days": ["Tue"], "start": start, "end": end, "game_length_minutes": 60, "gym": "Main Gym"}
+    return window | ({"courts": courts} if courts else {})
+
+
+def test_a_well_spread_schedule_has_no_doubleheaders_and_an_even_pace():
+    quality = scheduled(small_league_data()).quality
+    assert (quality.doubleheaders, quality.off_pace_games) == (0, 0)
+
+
+def test_weeknights_stay_unused_while_the_weekends_have_room():
+    data = small_league_data()
+    data["season"]["game_windows"].append(weeknight_window())
+    assert scheduled(data).quality.weeknight_games == 0
+
+
+def short_weekends_league() -> dict:
+    """12 games, 10 weekend slots (no doubleheader possible on them) and 3 Tuesday slots: 2 games must go midweek."""
+    data = small_league_data()
+    data["organization"]["rules"]["max_games_per_week"] = None
+    data["season"]["game_windows"] = [
+        {"days": ["Sat", "Sun"], "start": "09:00", "end": "10:00", "game_length_minutes": 60, "gym": "Main Gym",
+         "courts": ["Court 1"]},
+        {"days": ["Sat"], "start": "10:00", "end": "11:00", "game_length_minutes": 60, "gym": "Main Gym",
+         "courts": ["Court 2"]},
+        weeknight_window("18:00", "19:00", ["Court 1"]),
+    ]
+    data["season"]["blackouts"] = [
+        {"name": "Court 2 closed", "start_date": "2026-12-12", "end_date": "2026-12-20", "gym": "Main Gym",
+         "courts": ["Court 2"]},
+    ]
+    return data
+
+
+def test_weeknights_take_only_what_the_weekends_cannot_hold_and_are_spread_across_teams():
+    quality = scheduled(short_weekends_league()).quality
+    assert quality.weeknight_games == 2
+    assert quality.most_weeknight_games_for_one_team == 1
+    assert quality.doubleheaders == 0
+
+
+def test_the_weeknight_allowance_spreads_weeknight_games_across_weeks():
+    data = short_weekends_league()
+    data["organization"]["rules"]["weeknight_games_per_week"] = 1
+    outcome = scheduled(data)
+
+    assert outcome.quality.games_over_weeknight_allowance == 0
+    weeknight_weeks = [week_of(s.start.date()) for s in outcome.assignment.values() if s.start.weekday() < 5]
+    assert len(weeknight_weeks) == 2 and len(set(weeknight_weeks)) == 2
+
+
+def test_a_weeknight_game_is_preferred_to_a_doubleheader():
+    # Saturdays alone have 12 slots for 12 games, but 3 games a day among 4 teams means doubleheaders.
+    data = small_league_data()
+    data["season"]["game_windows"] = [
+        {"days": ["Sat"], "start": "09:00", "end": "12:00", "game_length_minutes": 60, "gym": "Main Gym",
+         "courts": ["Court 1"]},
+        weeknight_window(courts=["Court 1"]),
+    ]
+    quality = scheduled(data).quality
+    assert quality.doubleheaders == 0
+    assert quality.weeknight_games == 4  # at most 2 games each Saturday without a doubleheader
+
+
+def test_round_windows_spread_the_rounds_over_the_pace_weeks():
+    league = small_league()
+    games, slots = build_games(league), generate_slots(league)
+    weeks = pace_weeks(slots)
+    windows = round_windows(games, slots)
+
+    # 6 rounds over 4 pace weeks, with no slack.
+    by_round = {g.round: windows[g.index] for g in games}
+    as_indexes = [(weeks.index(first), weeks.index(last)) for first, last in (by_round[r] for r in range(6))]
+    assert as_indexes == [(0, 0), (0, 1), (1, 1), (2, 2), (2, 3), (3, 3)]
+
+
+def test_when_round_windows_leave_no_schedule_the_full_model_finds_one():
+    data = small_league_data()
+    # The second weekend keeps a single slot, but round 3's two games may only use that week.
+    data["season"]["blackouts"] = [
+        {"name": "Saturday closed", "start_date": "2026-12-05"},
+        {"name": "Sunday mostly closed", "start_date": "2026-12-06", "start": "10:00", "end": "12:00"},
+        {"name": "Court 2 closed", "start_date": "2026-12-06", "gym": "Main Gym", "courts": ["Court 2"]},
+    ]
+    league = League.model_validate(data)
+    games, slots = build_games(league), generate_slots(league)
+    rules = {d.name: league.effective_rules(d) for d in league.season.divisions}
+
+    windowed = _solve_model(games, slots, rules, time.monotonic() + 10, round_windows(games, slots))
+    assert windowed.status == "infeasible"
+    outcome = schedule_league(league)
+    assert outcome.ok, outcome.issues
+    assert validate_schedule(league, outcome.games, outcome.assignment) == []
+
+
+def test_the_default_time_limit_is_longer_for_large_leagues():
+    assert default_time_limit(199) == 60
+    assert default_time_limit(200) == 300

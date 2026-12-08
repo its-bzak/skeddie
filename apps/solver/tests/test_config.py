@@ -49,6 +49,26 @@ def test_a_division_can_remove_the_weekly_cap_but_keeps_other_defaults():
     assert (rules.meetings_per_opponent, rules.max_games_per_week) == (2, None)
 
 
+def test_the_weeknight_allowance_defaults_to_none_and_divisions_can_override_or_remove_it():
+    data = small_league_data()
+    data["organization"]["rules"]["weeknight_games_per_week"] = 1
+    for name, allowance in [("U12", 0), ("U14", None)]:
+        data["season"]["divisions"].append(
+            {"name": name, "teams": ["A", "B"], "rules": {"weeknight_games_per_week": allowance}}
+        )
+    league = validate(data)
+    allowances = [league.effective_rules(d).weeknight_games_per_week for d in league.season.divisions]
+    assert allowances == [1, 0, None]
+    assert validate(small_league_data()).effective_rules(league.season.divisions[0]).weeknight_games_per_week is None
+
+
+def test_the_weeknight_allowance_cannot_be_negative():
+    data = small_league_data()
+    data["organization"]["rules"]["weeknight_games_per_week"] = -1
+    with pytest.raises(ValidationError, match="greater than or equal to 0"):
+        validate(data)
+
+
 def test_meetings_per_opponent_cannot_be_removed():
     data = small_league_data()
     data["season"]["divisions"][0]["rules"] = {"meetings_per_opponent": None}
@@ -69,7 +89,7 @@ def test_unsupported_settings_are_rejected_not_ignored(section, key):
 
 def test_unknown_rule_is_rejected():
     data = small_league_data()
-    data["organization"]["rules"]["weeknight_games_per_week"] = 2
+    data["organization"]["rules"]["max_games_per_day"] = 2
     with pytest.raises(ValidationError, match="Extra inputs are not permitted"):
         validate(data)
 

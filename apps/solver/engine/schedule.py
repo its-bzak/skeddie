@@ -1,6 +1,6 @@
 """Schedule a league end to end.
 
-    league file -> matchups -> slots -> precheck -> solve -> validate
+    league file -> matchups -> slots -> precheck -> solve -> validate -> quality
 """
 
 from dataclasses import dataclass, field
@@ -8,11 +8,22 @@ from dataclasses import dataclass, field
 from engine.config import League
 from engine.matchups import Game, division_games
 from engine.precheck import precheck
+from engine.quality import ScheduleQuality, measure
 from engine.slots import Slot, generate_slots
 from engine.solver import solve
 from engine.validate import validate_schedule
 
-DEFAULT_TIME_LIMIT_SECONDS = 60
+# A league stops as soon as its schedule is proven best, so the limit only matters when that proof never comes.
+# Measured on examples/benchmark_league.json (410 games): 60 s ended 3 weeknight games above the minimum,
+# 300 s reached the minimum with perfect pacing.
+SHORT_TIME_LIMIT_SECONDS = 60
+LONG_TIME_LIMIT_SECONDS = 300
+LONG_TIME_LIMIT_FROM_GAMES = 200
+
+
+def default_time_limit(game_count: int) -> float:
+    """60 s for leagues under 200 games, 5 minutes from 200."""
+    return LONG_TIME_LIMIT_SECONDS if game_count >= LONG_TIME_LIMIT_FROM_GAMES else SHORT_TIME_LIMIT_SECONDS
 
 
 @dataclass
@@ -23,6 +34,7 @@ class ScheduleOutcome:
     assignment: dict[int, Slot] = field(default_factory=dict)  # game index -> slot
     issues: list[str] = field(default_factory=list)
     solve_seconds: float = 0.0
+    quality: ScheduleQuality | None = None  # set when scheduled
 
     @property
     def ok(self) -> bool:
@@ -45,16 +57,19 @@ def build_games(league: League) -> list[Game]:
     return games
 
 
-def schedule_league(league: League, time_limit_seconds: float = DEFAULT_TIME_LIMIT_SECONDS) -> ScheduleOutcome:
+def schedule_league(league: League, time_limit_seconds: float | None = None) -> ScheduleOutcome:
+    """Schedule the league. Without a time limit, default_time_limit applies."""
     games = build_games(league)
     slots = generate_slots(league)
+    if time_limit_seconds is None:
+        time_limit_seconds = default_time_limit(len(games))
 
     problems = precheck(league, games, slots)
     if problems:
         return ScheduleOutcome("precheck_failed", games, slots, issues=problems)
 
-    weekly_caps = {d.name: league.effective_rules(d).max_games_per_week for d in league.season.divisions}
-    result = solve(games, slots, weekly_caps, time_limit_seconds)
+    rules = {d.name: league.effective_rules(d) for d in league.season.divisions}
+    result = solve(games, slots, rules, time_limit_seconds)
     if result.status == "infeasible":
         return ScheduleOutcome(
             "infeasible", games, slots, solve_seconds=result.wall_seconds,
@@ -70,4 +85,7 @@ def schedule_league(league: League, time_limit_seconds: float = DEFAULT_TIME_LIM
     violations = validate_schedule(league, games, result.assignment)
     if violations:
         raise ScheduleIntegrityError(violations)
-    return ScheduleOutcome("scheduled", games, slots, result.assignment, solve_seconds=result.wall_seconds)
+    return ScheduleOutcome(
+        "scheduled", games, slots, result.assignment, solve_seconds=result.wall_seconds,
+        quality=measure(games, result.assignment, slots, rules, result.proven_best),
+    )
