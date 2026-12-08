@@ -12,7 +12,7 @@ loudly instead of being silently ignored.
 import json
 from datetime import date, time
 from pathlib import Path
-from typing import Literal
+from typing import Annotated, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
@@ -98,6 +98,44 @@ class GameWindow(StrictModel):
         return self
 
 
+class Blackout(StrictModel):
+    """Time when no game may be played: everywhere, at one gym, or on some of its courts.
+
+    Covers start_date through end_date, inclusive. With start and end, only
+    those hours are blocked, on every day of the range; without them, whole days.
+    """
+
+    name: str = Field(min_length=1)
+    start_date: date
+    # Omitted = start_date only.
+    end_date: date | None = None
+    # Both or neither; neither = the whole day.
+    start: time | None = None
+    end: time | None = None
+    # Omitted = every gym.
+    gym: str | None = None
+    # Omitted = all of the gym's courts.
+    courts: Annotated[list[str], Field(min_length=1)] | None = None
+
+    @property
+    def last_date(self) -> date:
+        return self.end_date or self.start_date
+
+    @model_validator(mode="after")
+    def dates_hours_and_courts_make_sense(self) -> "Blackout":
+        if self.last_date < self.start_date:
+            raise ValueError(f"end_date ({self.end_date}) is before start_date ({self.start_date})")
+        if (self.start is None) != (self.end is None):
+            raise ValueError("give both start and end, or neither to block the whole day")
+        if self.start is not None and self.end is not None and self.end <= self.start:
+            raise ValueError(f"end ({self.end:%H:%M}) must be after start ({self.start:%H:%M})")
+        if self.courts is not None:
+            if self.gym is None:
+                raise ValueError("courts needs a gym")
+            _require_unique(self.courts, "courts in a blackout")
+        return self
+
+
 class Division(StrictModel):
     name: str = Field(min_length=1)
     teams: list[str] = Field(min_length=2)
@@ -114,6 +152,7 @@ class Season(StrictModel):
     start_date: date
     end_date: date
     game_windows: list[GameWindow] = Field(min_length=1)
+    blackouts: list[Blackout] = []
     divisions: list[Division] = Field(min_length=1)
 
     @model_validator(mode="after")
@@ -121,6 +160,13 @@ class Season(StrictModel):
         if self.end_date < self.start_date:
             raise ValueError(f"end_date ({self.end_date}) is before start_date ({self.start_date})")
         _require_unique([division.name for division in self.divisions], "division names")
+        # A blackout wholly outside the season is almost always a wrong year.
+        for number, blackout in enumerate(self.blackouts, start=1):
+            if blackout.last_date < self.start_date or blackout.start_date > self.end_date:
+                raise ValueError(
+                    f"blackout {number} ({blackout.name!r}) is outside the season "
+                    f"({self.start_date} to {self.end_date})"
+                )
         return self
 
 
@@ -130,13 +176,8 @@ class League(StrictModel):
 
     @model_validator(mode="after")
     def windows_use_known_courts_without_overlap(self) -> "League":
-        courts_by_gym = {gym.name: gym.courts for gym in self.organization.gyms}
         for number, window in enumerate(self.season.game_windows, start=1):
-            if window.gym not in courts_by_gym:
-                raise ValueError(f"game window {number} uses unknown gym {window.gym!r}")
-            unknown = [c for c in window.courts or [] if c not in courts_by_gym[window.gym]]
-            if unknown:
-                raise ValueError(f"game window {number} uses unknown courts at {window.gym!r}: {', '.join(unknown)}")
+            self._require_known_courts(f"game window {number}", window.gym, window.courts)
 
         # Two windows on the same court, day and time would double-book the court.
         windows = list(enumerate(self.season.game_windows, start=1))
@@ -147,6 +188,21 @@ class League(StrictModel):
                 if shared_courts and shared_days and a.start < b.end and b.start < a.end:
                     raise ValueError(f"game windows {number_a} and {number_b} overlap on the same court and day")
         return self
+
+    @model_validator(mode="after")
+    def blackouts_use_known_courts(self) -> "League":
+        for number, blackout in enumerate(self.season.blackouts, start=1):
+            if blackout.gym is not None:
+                self._require_known_courts(f"blackout {number} ({blackout.name!r})", blackout.gym, blackout.courts)
+        return self
+
+    def _require_known_courts(self, what: str, gym: str, courts: list[str] | None) -> None:
+        courts_by_gym = {g.name: g.courts for g in self.organization.gyms}
+        if gym not in courts_by_gym:
+            raise ValueError(f"{what} uses unknown gym {gym!r}")
+        unknown = [c for c in courts or [] if c not in courts_by_gym[gym]]
+        if unknown:
+            raise ValueError(f"{what} uses unknown courts at {gym!r}: {', '.join(unknown)}")
 
     def window_courts(self, window: GameWindow) -> list[tuple[str, str]]:
         """(gym, court) pairs a game window covers."""

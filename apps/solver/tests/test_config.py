@@ -1,4 +1,5 @@
 import json
+from datetime import date, time
 
 import pytest
 from pydantic import ValidationError
@@ -57,7 +58,7 @@ def test_meetings_per_opponent_cannot_be_removed():
 
 @pytest.mark.parametrize(
     "section, key",
-    [("season", "blackouts"), ("organization", "timezone"), (None, "notes")],
+    [("season", "coaches"), ("organization", "timezone"), (None, "notes")],
 )
 def test_unsupported_settings_are_rejected_not_ignored(section, key):
     data = small_league_data()
@@ -133,4 +134,56 @@ def test_names_must_be_unique():
     data = small_league_data()
     data["season"]["divisions"].append({"name": "U10", "teams": ["A", "B"]})
     with pytest.raises(ValidationError, match="duplicate division names: U10"):
+        validate(data)
+
+
+def test_blackouts_are_optional():
+    assert validate(small_league_data()).season.blackouts == []
+
+
+def test_blackouts_of_every_kind_load():
+    data = small_league_data()
+    data["season"]["blackouts"] = [
+        {"name": "Holiday", "start_date": "2026-12-05"},
+        {"name": "Break", "start_date": "2026-12-12", "end_date": "2026-12-13"},
+        {"name": "Concert", "start_date": "2026-12-19", "start": "10:00", "end": "11:00", "gym": "Main Gym"},
+        {"name": "Meet", "start_date": "2026-12-20", "gym": "Main Gym", "courts": ["Court 2"]},
+    ]
+    holiday, school_break, concert, meet = validate(data).season.blackouts
+
+    assert (holiday.start_date, holiday.last_date, holiday.start, holiday.gym) == (
+        date(2026, 12, 5), date(2026, 12, 5), None, None
+    )
+    assert school_break.last_date == date(2026, 12, 13)
+    assert (concert.start, concert.end, concert.courts) == (time(10), time(11), None)
+    assert meet.courts == ["Court 2"]
+
+
+def test_a_blackout_may_run_past_the_season():
+    data = small_league_data()
+    data["season"]["blackouts"] = [{"name": "Break", "start_date": "2026-11-20", "end_date": "2026-11-28"}]
+    validate(data)
+
+
+@pytest.mark.parametrize(
+    "change, message",
+    [
+        ({"end_date": "2026-12-04"}, r"end_date \(2026-12-04\) is before start_date"),
+        ({"start": "10:00"}, "give both start and end"),
+        ({"end": "10:00"}, "give both start and end"),
+        ({"start": "11:00", "end": "10:00"}, "must be after start"),
+        ({"courts": ["Court 1"]}, "courts needs a gym"),
+        ({"gym": "Main Gym", "courts": ["Court 1", "Court 1"]}, "duplicate courts in a blackout: Court 1"),
+        ({"gym": "Main Gym", "courts": []}, "at least 1 item"),
+        ({"gym": "Annex"}, r"blackout 1 \('Holiday'\) uses unknown gym 'Annex'"),
+        ({"gym": "Main Gym", "courts": ["Court 9"]}, "unknown courts at 'Main Gym': Court 9"),
+        ({"start_date": "2025-12-05"}, r"blackout 1 \('Holiday'\) is outside the season"),
+        ({"name": ""}, "at least 1 character"),
+        ({"reason": "snow"}, "Extra inputs are not permitted"),
+    ],
+)
+def test_bad_blackouts_are_rejected(change, message):
+    data = small_league_data()
+    data["season"]["blackouts"] = [{"name": "Holiday", "start_date": "2026-12-05", **change}]
+    with pytest.raises(ValidationError, match=message):
         validate(data)
