@@ -30,6 +30,10 @@ class OrganizationRules(StrictModel):
     meetings_per_opponent: int = Field(default=2, ge=1)
     # Most games a team may play in one Monday-Sunday week; None = no cap.
     max_games_per_week: int | None = Field(default=None, ge=1)
+    # Soft: the most weeknight (Mon-Fri) games a division should have in one
+    # week. More are used only when there is no other way. None = no allowance;
+    # weeknight games are still kept to a minimum.
+    weeknight_games_per_week: int | None = Field(default=None, ge=0)
 
 
 class DivisionRules(StrictModel):
@@ -37,6 +41,7 @@ class DivisionRules(StrictModel):
 
     meetings_per_opponent: int | None = Field(default=None, ge=1)
     max_games_per_week: int | None = Field(default=None, ge=1)
+    weeknight_games_per_week: int | None = Field(default=None, ge=0)
 
     @model_validator(mode="after")
     def meetings_cannot_be_removed(self) -> "DivisionRules":
@@ -50,6 +55,7 @@ class EffectiveRules(StrictModel):
 
     meetings_per_opponent: int
     max_games_per_week: int | None
+    weeknight_games_per_week: int | None
 
 
 class Gym(StrictModel):
