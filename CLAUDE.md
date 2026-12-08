@@ -61,11 +61,12 @@ The first version is archived on the branch `archive/v1` (tag `v1-archive`):
 
 ## Commands
 
-The engine lives in `apps/solver`, using Python 3.14. Run these from that folder:
+The engine lives in `apps/solver`, using Python 3.14. It isn't an installed package (`pyproject.toml` only configures the tools), so run these from that folder:
 
 ```powershell
 python -m venv venv; .\venv\Scripts\python.exe -m pip install -r requirements.txt   # once
 .\venv\Scripts\python.exe -m engine examples\sample_league.json      # schedule a league file
+.\venv\Scripts\python.exe -m engine examples\sample_league.json --time-limit 120   # solver limit in seconds (default 60)
 .\venv\Scripts\python.exe -m pytest                                  # all tests (about 5 s)
 .\venv\Scripts\python.exe -m pytest tests\test_solver.py -v          # one file
 .\venv\Scripts\python.exe -m pytest -k weekly_cap                    # tests whose name matches
@@ -74,8 +75,10 @@ python -m venv venv; .\venv\Scripts\python.exe -m pip install -r requirements.tx
 
 **CLI exit codes:**
 - 0: scheduled;
-- 1: the league can't be scheduled as configured, with the reasons printed;
+- 1: the league can't be scheduled as configured, with the reasons printed. This includes the solver running out of time;
 - 2: the league file is missing or invalid.
+
+The schedule goes to stdout; reasons and errors go to stderr.
 
 CI (`.github/workflows/ci.yml`) runs ruff and pytest on every push to `main` and on every pull request.
 
@@ -89,17 +92,23 @@ league file (`config.py`) → games (`matchups.py`) → slots (`slots.py`) → `
   - `config.py` defines the league file with Pydantic models. `extra="forbid"` rejects unknown keys, so an unsupported setting fails loudly.
   - The organization's `rules` are defaults, and a division's `rules` override them. An override of `null` removes the default, for example the weekly cap.
   - Always read rules through `League.effective_rules(division)`.
-  - A new rule needs its key in `OrganizationRules` and `DivisionRules`, its enforcement in `solver.py`, an independent check in `validate.py`, and a precheck message where one is possible.
+  - A new rule needs:
+    - its key in `OrganizationRules`, `DivisionRules` and `EffectiveRules` (all three reject unknown keys, so leaving it out of `EffectiveRules` makes `effective_rules()` raise);
+    - its value passed from `schedule_league` into `solve()`, which gets plain values such as `weekly_caps`, not the `League`;
+    - its enforcement in `solver.py`, an independent check in `validate.py`, and a precheck message where one is possible;
+    - a row in the README's table of league-file fields.
 - **Teams** are named uniquely only within a division, so code keys a team as `(division, team)`.
+- **Games:** every `Game` has a `round` from the circle method, and each team plays at most once per round. Nothing uses it yet; it's meant for pacing.
 - **Time:**
   - It's local wall-clock time: plain `datetime`s with no timezone, in half-open `[start, end)` intervals.
   - Weeks run Monday to Sunday (`slots.week_of`).
 - **Solver:**
   - Slots with the same start and end are merged into time blocks, with a capacity equal to the court count, and courts are handed out after solving.
+  - A team can't be in two overlapping games: for each distinct start time, the solver allows at most one of the team's games in the blocks covering that moment. This is exact for any mix of game lengths.
   - There's no objective yet, so the first valid schedule is returned.
   - Presolve is off because it only slowed this feasibility model (about 13 s with it, about 4 s without). Re-measure when soft goals add an objective.
 - **Validation:** `validate.py` shares no logic with the solver or `matchups.py`. If the output fails it, `schedule_league` raises `ScheduleIntegrityError`, which means an engine bug, never a user error.
-- **Tests:** `tests/leagues.py` builds a small league as a dict, so tests change one setting at a time. Only one test runs the full sample, in about 3 s.
+- **Tests:** `tests/leagues.py` builds a small league as a dict, so tests change one setting at a time. Only one test runs the full sample, in about 4 s.
 
 ## Lessons from v1
 
