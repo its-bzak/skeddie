@@ -1,6 +1,6 @@
 """Schedule a league end to end.
 
-    league file -> matchups -> slots -> precheck -> solve -> validate
+    league file -> matchups -> slots -> precheck -> solve -> validate -> quality
 """
 
 from dataclasses import dataclass, field
@@ -8,6 +8,7 @@ from dataclasses import dataclass, field
 from engine.config import League
 from engine.matchups import Game, division_games
 from engine.precheck import precheck
+from engine.quality import ScheduleQuality, measure
 from engine.slots import Slot, generate_slots
 from engine.solver import solve
 from engine.validate import validate_schedule
@@ -23,6 +24,7 @@ class ScheduleOutcome:
     assignment: dict[int, Slot] = field(default_factory=dict)  # game index -> slot
     issues: list[str] = field(default_factory=list)
     solve_seconds: float = 0.0
+    quality: ScheduleQuality | None = None  # set when scheduled
 
     @property
     def ok(self) -> bool:
@@ -53,8 +55,8 @@ def schedule_league(league: League, time_limit_seconds: float = DEFAULT_TIME_LIM
     if problems:
         return ScheduleOutcome("precheck_failed", games, slots, issues=problems)
 
-    weekly_caps = {d.name: league.effective_rules(d).max_games_per_week for d in league.season.divisions}
-    result = solve(games, slots, weekly_caps, time_limit_seconds)
+    rules = {d.name: league.effective_rules(d) for d in league.season.divisions}
+    result = solve(games, slots, rules, time_limit_seconds)
     if result.status == "infeasible":
         return ScheduleOutcome(
             "infeasible", games, slots, solve_seconds=result.wall_seconds,
@@ -70,4 +72,7 @@ def schedule_league(league: League, time_limit_seconds: float = DEFAULT_TIME_LIM
     violations = validate_schedule(league, games, result.assignment)
     if violations:
         raise ScheduleIntegrityError(violations)
-    return ScheduleOutcome("scheduled", games, slots, result.assignment, solve_seconds=result.wall_seconds)
+    return ScheduleOutcome(
+        "scheduled", games, slots, result.assignment, solve_seconds=result.wall_seconds,
+        quality=measure(games, result.assignment, slots, rules, result.proven_best),
+    )
