@@ -57,7 +57,8 @@ def format_schedule(league: League, outcome: ScheduleOutcome) -> str:
     lines = [
         f"{league.organization.name}: {league.season.name}",
         f"{len(outcome.games)} games for {sum(len(d.teams) for d in divisions)} teams in {len(divisions)} "
-        f"divisions, found in {outcome.solve_seconds:.1f} s. Home team first.",
+        "divisions. Home team first.",
+        *format_quality(league, outcome),
     ]
     placed = sorted(
         ((outcome.assignment[game.index], game) for game in outcome.games),
@@ -72,6 +73,28 @@ def format_schedule(league: League, outcome: ScheduleOutcome) -> str:
                 f"[{game.division}]  {game.home} vs {game.away}"
             )
     return "\n".join(lines)
+
+
+def format_quality(league: League, outcome: ScheduleOutcome) -> list[str]:
+    quality = outcome.quality
+    if quality is None:
+        return []
+    if quality.proven_best:
+        verdict = f"Proven best in {outcome.solve_seconds:.1f} s."
+    else:
+        verdict = f"Best found in {outcome.solve_seconds:.1f} s; the time limit ran out before it was proven best."
+    weeknights = (
+        f"  Weeknight games: {quality.weeknight_games} "
+        f"(most for one team: {quality.most_weeknight_games_for_one_team})"
+    )
+    if any(league.effective_rules(d).weeknight_games_per_week is not None for d in league.season.divisions):
+        weeknights += f", {quality.games_over_weeknight_allowance} over the weekly allowance"
+    return [
+        verdict,
+        f"  Doubleheaders: {quality.doubleheaders}",
+        weeknights,
+        f"  Off-pace games: {quality.off_pace_games}",
+    ]
 
 
 if __name__ == "__main__":

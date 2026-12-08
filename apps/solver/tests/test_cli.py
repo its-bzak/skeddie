@@ -1,6 +1,9 @@
+import dataclasses
 import json
 
-from engine.__main__ import main
+from engine.__main__ import format_quality, main
+from engine.config import League
+from engine.schedule import schedule_league
 from tests.leagues import small_league_data
 
 
@@ -46,3 +49,25 @@ def test_a_league_that_cannot_be_scheduled_exits_1_with_reasons(tmp_path, capsys
     err = capsys.readouterr().err
     assert "Could not schedule Test Season:" in err
     assert "each team plays 6 games, but at 1 per week" in err
+
+
+def test_the_quality_report_follows_the_header(tmp_path, capsys):
+    data = small_league_data()
+    data["organization"]["rules"]["weeknight_games_per_week"] = 1
+    assert main([write_league(tmp_path, data)]) == 0
+    lines = capsys.readouterr().out.splitlines()
+    assert lines[2].startswith("Proven best in ")
+    assert lines[3:6] == [
+        "  Doubleheaders: 0",
+        "  Weeknight games: 0 (most for one team: 0), 0 over the weekly allowance",
+        "  Off-pace games: 0",
+    ]
+
+
+def test_the_report_says_when_the_time_limit_ran_out_and_skips_an_unset_allowance():
+    league = League.model_validate(small_league_data())
+    outcome = schedule_league(league)
+    outcome.quality = dataclasses.replace(outcome.quality, proven_best=False)
+    report = format_quality(league, outcome)
+    assert "the time limit ran out before it was proven best" in report[0]
+    assert report[2] == "  Weeknight games: 0 (most for one team: 0)"
