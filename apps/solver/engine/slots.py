@@ -32,6 +32,11 @@ def week_of(day: date) -> tuple[int, int]:
     return (year, week)
 
 
+def is_weeknight(slot: Slot) -> bool:
+    """Whether a slot is on a weeknight (Monday to Friday), which the solver uses only when weekends run out."""
+    return slot.start.weekday() < 5
+
+
 def generate_slots(league: League) -> list[Slot]:
     """Every slot a game may use, in date and time order: the game windows' slots that no blackout touches."""
     return _numbered([slot for slot in window_slots(league) if blocking_blackout(league, slot) is None])
