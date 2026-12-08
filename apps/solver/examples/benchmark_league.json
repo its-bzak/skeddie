@@ -1,0 +1,50 @@
+{
+  "organization": {
+    "name": "Benchmark Youth Basketball",
+    "rules": {
+      "meetings_per_opponent": 2,
+      "max_games_per_week": 2,
+      "weeknight_games_per_week": 1
+    },
+    "gyms": [
+      { "name": "Central Gym", "courts": ["Court 1", "Court 2"] },
+      { "name": "Westside Gym", "courts": ["Court A"] }
+    ]
+  },
+  "season": {
+    "name": "Winter 2026-27",
+    "start_date": "2026-11-28",
+    "end_date": "2027-03-07",
+    "game_windows": [
+      { "days": ["Sat", "Sun"], "start": "09:00", "end": "17:00", "game_length_minutes": 60, "gym": "Central Gym" },
+      { "days": ["Sat"], "start": "09:00", "end": "11:00", "game_length_minutes": 60, "gym": "Westside Gym" },
+      { "days": ["Tue", "Thu"], "start": "18:00", "end": "21:00", "game_length_minutes": 60, "gym": "Central Gym" }
+    ],
+    "blackouts": [
+      { "name": "Winter break", "start_date": "2026-12-24", "end_date": "2027-01-03" },
+      { "name": "Presidents' Day weekend", "start_date": "2027-02-13", "end_date": "2027-02-15" },
+      { "name": "School concert", "start_date": "2027-01-30", "start": "12:00", "end": "17:00", "gym": "Central Gym" },
+      { "name": "Wrestling meet", "start_date": "2027-02-06", "gym": "Central Gym", "courts": ["Court 2"] }
+    ],
+    "divisions": [
+      {
+        "name": "U10",
+        "teams": ["Hawks", "Eagles", "Falcons", "Owls", "Ravens", "Herons", "Kestrels", "Ospreys"]
+      },
+      {
+        "name": "U12",
+        "teams": ["Lions", "Tigers", "Bears", "Wolves", "Foxes", "Panthers", "Cougars", "Lynx", "Bobcats", "Jaguars"]
+      },
+      {
+        "name": "U14",
+        "teams": ["Comets", "Rockets", "Meteors", "Stars", "Novas", "Orbits", "Galaxies", "Pulsars", "Quasars",
+                  "Rovers", "Satellites", "Zeniths"]
+      },
+      {
+        "name": "U16",
+        "teams": ["Storm", "Thunder", "Lightning", "Cyclones", "Blizzard", "Hurricanes", "Tornadoes", "Avalanche",
+                  "Typhoons", "Monsoons", "Squalls", "Gales"]
+      }
+    ]
+  }
+}
