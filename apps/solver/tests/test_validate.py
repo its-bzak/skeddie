@@ -156,3 +156,45 @@ def test_a_blackout_range_covers_its_last_day(solved):
     day_before = slot.start - timedelta(days=1)
     league = with_blackout(start_date=f"{day_before:%Y-%m-%d}", end_date=f"{slot.start:%Y-%m-%d}")
     assert in_blackout(game, slot) in check(league, outcome.games, outcome.assignment)
+
+
+def move_first_game(outcome, **changes):
+    """Move game 0 to a changed copy of its slot; returns the game, its new slot and the new assignment."""
+    game = outcome.games[0]
+    slot = dataclasses.replace(outcome.assignment[game.index], index=-1, **changes)
+    return game, slot, {**outcome.assignment, game.index: slot}
+
+
+def outside_windows(game, slot) -> str:
+    return (f"{game.home} vs {game.away} (U10) on {slot.start:%a %Y-%m-%d %H:%M}-{slot.end:%H:%M} at "
+            f"Main Gym {slot.court} is not inside any game window")
+
+
+def test_a_game_after_the_window_closes_is_caught(solved):
+    league, outcome = solved
+    start = outcome.assignment[outcome.games[0].index].start.replace(hour=12)
+    game, slot, assignment = move_first_game(outcome, start=start, end=start + timedelta(hours=1))
+    assert outside_windows(game, slot) in check(league, outcome.games, assignment)
+
+
+def test_a_game_on_a_day_without_a_window_is_caught(solved):
+    league, outcome = solved
+    start = outcome.assignment[outcome.games[0].index].start
+    monday = start + timedelta(days=7 - start.weekday())
+    game, slot, assignment = move_first_game(outcome, start=monday, end=monday + timedelta(hours=1))
+    assert outside_windows(game, slot) in check(league, outcome.games, assignment)
+
+
+def test_a_game_of_the_wrong_length_is_caught(solved):
+    league, outcome = solved
+    start = outcome.assignment[outcome.games[0].index].start
+    game, slot, assignment = move_first_game(outcome, end=start + timedelta(minutes=30))
+    assert outside_windows(game, slot) in check(league, outcome.games, assignment)
+
+
+def test_a_game_on_a_court_its_window_does_not_use_is_caught(solved):
+    _, outcome = solved
+    data = small_league_data()
+    data["season"]["game_windows"][0]["courts"] = ["Court 1"]
+    game, slot, assignment = move_first_game(outcome, court="Court 2")
+    assert outside_windows(game, slot) in check(League.model_validate(data), outcome.games, assignment)

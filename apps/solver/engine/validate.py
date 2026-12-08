@@ -9,7 +9,7 @@ from collections import Counter, defaultdict
 from datetime import datetime, time, timedelta
 from itertools import combinations
 
-from engine.config import League
+from engine.config import DAY_NAMES, GameWindow, League
 from engine.matchups import Game
 from engine.slots import Slot, week_of
 
@@ -26,6 +26,7 @@ def validate_schedule(league: League, games: list[Game], assignment: dict[int, S
     violations += _check_courts(placed)
     violations += _check_teams(placed)
     violations += _check_weekly_caps(league, placed)
+    violations += _check_game_windows(league, placed)
     violations += _check_blackouts(league, placed)
     return violations
 
@@ -115,6 +116,28 @@ def _check_weekly_caps(league: League, placed: list[tuple[Game, Slot]]) -> list[
         if cap is not None and count > cap:
             violations.append(f"{team} ({division}) plays {count} games in week {week} of {year}; the cap is {cap}")
     return violations
+
+
+def _check_game_windows(league: League, placed: list[tuple[Game, Slot]]) -> list[str]:
+    courts_by_gym = {gym.name: gym.courts for gym in league.organization.gyms}
+
+    def inside(slot: Slot, window: GameWindow) -> bool:
+        day = slot.start.date()
+        return (
+            DAY_NAMES[day.weekday()] in window.days
+            and slot.gym == window.gym
+            and slot.court in (window.courts or courts_by_gym[window.gym])
+            and datetime.combine(day, window.start) <= slot.start
+            and slot.end <= datetime.combine(day, window.end)
+            and slot.end - slot.start == timedelta(minutes=window.game_length_minutes)
+        )
+
+    return [
+        f"{game.home} vs {game.away} ({game.division}) on {slot.start:%a %Y-%m-%d %H:%M}-{slot.end:%H:%M} at "
+        f"{slot.gym} {slot.court} is not inside any game window"
+        for game, slot in placed
+        if not any(inside(slot, window) for window in league.season.game_windows)
+    ]
 
 
 def _check_blackouts(league: League, placed: list[tuple[Game, Slot]]) -> list[str]:
