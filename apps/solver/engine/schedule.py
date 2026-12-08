@@ -59,7 +59,7 @@ def schedule_league(league: League, time_limit_seconds: float = DEFAULT_TIME_LIM
         return ScheduleOutcome(
             "infeasible", games, slots, solve_seconds=result.wall_seconds,
             issues=["No schedule can satisfy every rule. Add game times or courts, raise max_games_per_week, "
-                    "or lengthen the season."],
+                    "lengthen the season, or shorten the blackouts."],
         )
     if result.status == "timeout":
         return ScheduleOutcome(

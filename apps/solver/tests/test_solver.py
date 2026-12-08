@@ -1,4 +1,5 @@
 from collections import Counter
+from datetime import date
 
 from engine.config import League, load_league
 from engine.schedule import schedule_league
@@ -105,3 +106,53 @@ def test_the_sample_league_is_scheduled_end_to_end():
     assert outcome.ok, outcome.issues
     assert len(outcome.games) == 146  # 8 teams: 56 games, 10 teams: 90 games
     assert validate_schedule(league, outcome.games, outcome.assignment) == []
+
+
+def test_a_league_with_blackouts_is_scheduled_around_them():
+    data = small_league_data()
+    data["season"]["blackouts"] = [
+        {"name": "Holiday", "start_date": "2026-12-05"},
+        {"name": "Meet", "start_date": "2026-11-28", "gym": "Main Gym", "courts": ["Court 2"]},
+        {"name": "Concert", "start_date": "2026-12-12", "start": "09:00", "end": "10:00"},
+    ]
+    league = League.model_validate(data)
+    outcome = schedule_league(league)
+
+    assert outcome.ok, outcome.issues
+    assert validate_schedule(league, outcome.games, outcome.assignment) == []
+    used = outcome.assignment.values()
+    assert not any(slot.start.date() == date(2026, 12, 5) for slot in used)
+    assert not any(slot.start.date() == date(2026, 11, 28) and slot.court == "Court 2" for slot in used)
+    assert not any(slot.start.date() == date(2026, 12, 12) and slot.start.hour == 9 for slot in used)
+
+
+def test_blackouts_that_leave_too_few_slots_are_named_with_what_they_remove():
+    data = small_league_data()
+    data["season"]["blackouts"] = [
+        {"name": "Holiday", "start_date": "2026-12-19"},
+        {"name": "Winter break", "start_date": "2026-11-28", "end_date": "2026-12-13"},
+    ]
+    outcome = schedule_league(League.model_validate(data))
+
+    assert outcome.status == "precheck_failed"
+    assert any("12 games need scheduling but the season has only 6 game slots" in i for i in outcome.issues)
+    assert outcome.issues[-1] == "Blackouts remove 42 of 48 game slots: Winter break 36, Holiday 6."
+
+
+def test_blackouts_covering_every_game_time_are_given_as_the_reason():
+    data = small_league_data()
+    data["season"]["blackouts"] = [{"name": "Gym closed", "start_date": "2026-11-28", "end_date": "2026-12-20"}]
+    outcome = schedule_league(League.model_validate(data))
+
+    assert outcome.status == "precheck_failed"
+    assert outcome.issues[0].startswith("Blackouts cover every game time between 2026-11-28 and 2026-12-20.")
+    assert outcome.issues[1] == "Blackouts remove 48 of 48 game slots: Gym closed 48."
+
+
+def test_a_precheck_failure_without_blackouts_does_not_mention_them():
+    data = small_league_data()
+    data["organization"]["rules"]["max_games_per_week"] = 1
+    outcome = schedule_league(League.model_validate(data))
+
+    assert outcome.status == "precheck_failed"
+    assert not any("Blackouts" in i for i in outcome.issues)
