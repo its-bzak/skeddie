@@ -8,16 +8,22 @@ from collections import Counter
 
 from engine.config import League
 from engine.matchups import Game
-from engine.slots import Slot, week_of
+from engine.slots import Slot, blocking_blackout, week_of, window_slots
 
 
 def precheck(league: League, games: list[Game], slots: list[Slot]) -> list[str]:
     """Reasons the season cannot be scheduled; empty when nothing obvious is wrong."""
     season = league.season
     if not slots:
+        if not window_slots(league):
+            return [
+                f"The game windows produce no game times between {season.start_date} and {season.end_date}. "
+                "Check the windows' days and the season dates."
+            ]
         return [
-            f"The game windows produce no game times between {season.start_date} and {season.end_date}. "
-            "Check the windows' days and the season dates."
+            f"Blackouts cover every game time between {season.start_date} and {season.end_date}. "
+            "Shorten the blackouts or add game times.",
+            *blackout_losses(league),
         ]
 
     problems = []
@@ -44,4 +50,24 @@ def precheck(league: League, games: list[Game], slots: list[Slot]) -> list[str]:
                 f"{weeks_with_slots} weeks with game times allow only {cap * weeks_with_slots}. "
                 "Raise max_games_per_week, add game times, or lengthen the season."
             )
+
+    if problems:
+        problems += blackout_losses(league)
     return problems
+
+
+def blackout_losses(league: League) -> list[str]:
+    """How many game slots the blackouts take away, largest first, as one sentence (none without losses).
+
+    A slot covered by several blackouts counts toward the first one in the file.
+    """
+    all_slots = window_slots(league)
+    removed: Counter = Counter()
+    for slot in all_slots:
+        blackout = blocking_blackout(league, slot)
+        if blackout is not None:
+            removed[blackout.name] += 1
+    if not removed:
+        return []
+    each = ", ".join(f"{name} {count}" for name, count in removed.most_common())
+    return [f"Blackouts remove {sum(removed.values())} of {len(all_slots)} game slots: {each}."]

@@ -20,11 +20,11 @@ def test_prints_the_schedule_by_date(tmp_path, capsys):
 
 def test_an_invalid_file_explains_each_problem(tmp_path, capsys):
     data = small_league_data()
-    data["season"]["blackouts"] = []
+    data["season"]["coaches"] = []
     data["season"]["end_date"] = "2026-01-01"
     assert main([write_league(tmp_path, data)]) == 2
     err = capsys.readouterr().err
-    assert "season > blackouts: Extra inputs are not permitted" in err
+    assert "season > coaches: Extra inputs are not permitted" in err
 
 
 def test_a_missing_file_is_reported(tmp_path, capsys):
