@@ -100,3 +100,59 @@ def test_an_uneven_home_split_is_caught(solved):
     flipped = dataclasses.replace(rematch, home=rematch.away, away=rematch.home)
     games = [flipped if g.index == rematch.index else g for g in outcome.games]
     assert any("hosts" in v for v in check(league, games, outcome.assignment))
+
+
+def with_blackout(**blackout) -> League:
+    """The small league plus one blackout, to check a schedule that was solved without it."""
+    data = small_league_data()
+    data["season"]["blackouts"] = [{"name": "Gym closed", **blackout}]
+    return League.model_validate(data)
+
+
+def in_blackout(game, slot) -> str:
+    return (f"{game.home} vs {game.away} (U10) on {slot.start:%Y-%m-%d %H:%M} at Main Gym {slot.court} "
+            "falls in the blackout 'Gym closed'")
+
+
+def test_a_game_in_a_whole_day_blackout_is_caught(solved):
+    _, outcome = solved
+    game = outcome.games[0]
+    slot = outcome.assignment[game.index]
+    league = with_blackout(start_date=f"{slot.start:%Y-%m-%d}")
+    assert in_blackout(game, slot) in check(league, outcome.games, outcome.assignment)
+
+
+def test_a_game_overlapping_part_day_blackout_hours_is_caught(solved):
+    _, outcome = solved
+    game = outcome.games[0]
+    slot = outcome.assignment[game.index]
+    half = timedelta(minutes=30)
+    league = with_blackout(start_date=f"{slot.start:%Y-%m-%d}", start=f"{slot.start + half:%H:%M}",
+                           end=f"{slot.end + half:%H:%M}", gym="Main Gym", courts=[slot.court])
+    assert in_blackout(game, slot) in check(league, outcome.games, outcome.assignment)
+
+
+def test_a_game_that_only_touches_blackout_hours_is_not_flagged(solved):
+    _, outcome = solved
+    game = outcome.games[0]
+    slot = outcome.assignment[game.index]
+    league = with_blackout(start_date=f"{slot.start:%Y-%m-%d}", start="08:00", end=f"{slot.start:%H:%M}")
+    assert in_blackout(game, slot) not in check(league, outcome.games, outcome.assignment)
+
+
+def test_a_blackout_on_another_court_is_not_flagged(solved):
+    _, outcome = solved
+    slot = outcome.assignment[outcome.games[0].index]
+    other_court = "Court 2" if slot.court == "Court 1" else "Court 1"
+    league = with_blackout(start_date=f"{slot.start:%Y-%m-%d}", gym="Main Gym", courts=[other_court])
+    violations = check(league, outcome.games, outcome.assignment)
+    assert not any(f"at Main Gym {slot.court} falls in" in v for v in violations)
+
+
+def test_a_blackout_range_covers_its_last_day(solved):
+    _, outcome = solved
+    game = outcome.games[0]
+    slot = outcome.assignment[game.index]
+    day_before = slot.start - timedelta(days=1)
+    league = with_blackout(start_date=f"{day_before:%Y-%m-%d}", end_date=f"{slot.start:%Y-%m-%d}")
+    assert in_blackout(game, slot) in check(league, outcome.games, outcome.assignment)

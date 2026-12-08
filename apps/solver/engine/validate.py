@@ -6,6 +6,7 @@ shows up here instead of in a published schedule.
 """
 
 from collections import Counter, defaultdict
+from datetime import datetime, time, timedelta
 from itertools import combinations
 
 from engine.config import League
@@ -25,6 +26,7 @@ def validate_schedule(league: League, games: list[Game], assignment: dict[int, S
     violations += _check_courts(placed)
     violations += _check_teams(placed)
     violations += _check_weekly_caps(league, placed)
+    violations += _check_blackouts(league, placed)
     return violations
 
 
@@ -112,6 +114,38 @@ def _check_weekly_caps(league: League, placed: list[tuple[Game, Slot]]) -> list[
         cap = caps[division]
         if cap is not None and count > cap:
             violations.append(f"{team} ({division}) plays {count} games in week {week} of {year}; the cap is {cap}")
+    return violations
+
+
+def _check_blackouts(league: League, placed: list[tuple[Game, Slot]]) -> list[str]:
+    # Written apart from slots.py, which applies blackouts: here each blackout is
+    # spelled out as concrete intervals on each court it covers.
+    courts_by_gym = {gym.name: gym.courts for gym in league.organization.gyms}
+    blocked: dict[tuple[str, str], list[tuple[datetime, datetime, str]]] = defaultdict(list)
+    for blackout in league.season.blackouts:
+        if blackout.gym is None:
+            courts = [(gym, court) for gym, gym_courts in courts_by_gym.items() for court in gym_courts]
+        else:
+            courts = [(blackout.gym, court) for court in blackout.courts or courts_by_gym[blackout.gym]]
+        day = blackout.start_date
+        while day <= (blackout.end_date or blackout.start_date):
+            if blackout.start is None or blackout.end is None:
+                start, end = datetime.combine(day, time.min), datetime.combine(day + timedelta(days=1), time.min)
+            else:
+                start, end = datetime.combine(day, blackout.start), datetime.combine(day, blackout.end)
+            for court in courts:
+                blocked[court].append((start, end, blackout.name))
+            day += timedelta(days=1)
+
+    violations = []
+    for game, slot in placed:
+        for start, end, name in blocked[slot.court_key]:
+            if slot.start < end and start < slot.end:
+                violations.append(
+                    f"{game.home} vs {game.away} ({game.division}) on {slot.start:%Y-%m-%d %H:%M} at "
+                    f"{slot.gym} {slot.court} falls in the blackout {name!r}"
+                )
+                break
     return violations
 
 
