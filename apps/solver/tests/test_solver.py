@@ -1,9 +1,12 @@
+import time
 from collections import Counter
 from datetime import date
 
 from engine.config import League, load_league
-from engine.schedule import schedule_league
-from engine.slots import week_of
+from engine.quality import pace_weeks
+from engine.schedule import build_games, schedule_league
+from engine.slots import generate_slots, week_of
+from engine.solver import _solve_model, round_windows
 from engine.validate import validate_schedule
 from tests.leagues import SAMPLE_LEAGUE, small_league, small_league_data
 
@@ -228,3 +231,34 @@ def test_a_weeknight_game_is_preferred_to_a_doubleheader():
     quality = scheduled(data).quality
     assert quality.doubleheaders == 0
     assert quality.weeknight_games == 4  # at most 2 games each Saturday without a doubleheader
+
+
+def test_round_windows_spread_the_rounds_over_the_pace_weeks():
+    league = small_league()
+    games, slots = build_games(league), generate_slots(league)
+    weeks = pace_weeks(slots)
+    windows = round_windows(games, slots)
+
+    # 6 rounds over 4 pace weeks, with no slack.
+    by_round = {g.round: windows[g.index] for g in games}
+    as_indexes = [(weeks.index(first), weeks.index(last)) for first, last in (by_round[r] for r in range(6))]
+    assert as_indexes == [(0, 0), (0, 1), (1, 1), (2, 2), (2, 3), (3, 3)]
+
+
+def test_when_round_windows_leave_no_schedule_the_full_model_finds_one():
+    data = small_league_data()
+    # The second weekend keeps a single slot, but round 3's two games may only use that week.
+    data["season"]["blackouts"] = [
+        {"name": "Saturday closed", "start_date": "2026-12-05"},
+        {"name": "Sunday mostly closed", "start_date": "2026-12-06", "start": "10:00", "end": "12:00"},
+        {"name": "Court 2 closed", "start_date": "2026-12-06", "gym": "Main Gym", "courts": ["Court 2"]},
+    ]
+    league = League.model_validate(data)
+    games, slots = build_games(league), generate_slots(league)
+    rules = {d.name: league.effective_rules(d) for d in league.season.divisions}
+
+    windowed = _solve_model(games, slots, rules, time.monotonic() + 10, round_windows(games, slots))
+    assert windowed.status == "infeasible"
+    outcome = schedule_league(league)
+    assert outcome.ok, outcome.issues
+    assert validate_schedule(league, outcome.games, outcome.assignment) == []
