@@ -13,7 +13,17 @@ from engine.slots import Slot, generate_slots
 from engine.solver import solve
 from engine.validate import validate_schedule
 
-DEFAULT_TIME_LIMIT_SECONDS = 60
+# A league stops as soon as its schedule is proven best, so the limit only matters when that proof never comes.
+# Measured on examples/benchmark_league.json (410 games): 60 s ended 3 weeknight games above the minimum,
+# 300 s reached the minimum with perfect pacing.
+SHORT_TIME_LIMIT_SECONDS = 60
+LONG_TIME_LIMIT_SECONDS = 300
+LONG_TIME_LIMIT_FROM_GAMES = 200
+
+
+def default_time_limit(game_count: int) -> float:
+    """60 s for leagues under 200 games, 5 minutes from 200."""
+    return LONG_TIME_LIMIT_SECONDS if game_count >= LONG_TIME_LIMIT_FROM_GAMES else SHORT_TIME_LIMIT_SECONDS
 
 
 @dataclass
@@ -47,9 +57,12 @@ def build_games(league: League) -> list[Game]:
     return games
 
 
-def schedule_league(league: League, time_limit_seconds: float = DEFAULT_TIME_LIMIT_SECONDS) -> ScheduleOutcome:
+def schedule_league(league: League, time_limit_seconds: float | None = None) -> ScheduleOutcome:
+    """Schedule the league. Without a time limit, default_time_limit applies."""
     games = build_games(league)
     slots = generate_slots(league)
+    if time_limit_seconds is None:
+        time_limit_seconds = default_time_limit(len(games))
 
     problems = precheck(league, games, slots)
     if problems:

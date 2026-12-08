@@ -4,7 +4,7 @@ from datetime import date
 
 from engine.config import League, load_league
 from engine.quality import pace_weeks
-from engine.schedule import build_games, schedule_league
+from engine.schedule import build_games, default_time_limit, schedule_league
 from engine.slots import generate_slots, week_of
 from engine.solver import _solve_model, round_windows
 from engine.validate import validate_schedule
@@ -262,3 +262,8 @@ def test_when_round_windows_leave_no_schedule_the_full_model_finds_one():
     outcome = schedule_league(league)
     assert outcome.ok, outcome.issues
     assert validate_schedule(league, outcome.games, outcome.assignment) == []
+
+
+def test_the_default_time_limit_is_longer_for_large_leagues():
+    assert default_time_limit(199) == 60
+    assert default_time_limit(200) == 300

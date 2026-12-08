@@ -14,15 +14,22 @@ from itertools import groupby
 from pydantic import ValidationError
 
 from engine.config import League, load_league
-from engine.schedule import DEFAULT_TIME_LIMIT_SECONDS, ScheduleOutcome, schedule_league
+from engine.schedule import (
+    LONG_TIME_LIMIT_FROM_GAMES,
+    LONG_TIME_LIMIT_SECONDS,
+    SHORT_TIME_LIMIT_SECONDS,
+    ScheduleOutcome,
+    schedule_league,
+)
 
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="python -m engine", description="Build a schedule from a league file.")
     parser.add_argument("league_file", help="path to the league JSON file")
     parser.add_argument(
-        "--time-limit", type=float, default=DEFAULT_TIME_LIMIT_SECONDS,
-        help=f"most seconds the solver may take (default {DEFAULT_TIME_LIMIT_SECONDS})",
+        "--time-limit", type=float, default=None,
+        help=f"most seconds the solver may take (default {SHORT_TIME_LIMIT_SECONDS}, or {LONG_TIME_LIMIT_SECONDS} "
+             f"for leagues of {LONG_TIME_LIMIT_FROM_GAMES} games or more)",
     )
     args = parser.parse_args(argv)
 
